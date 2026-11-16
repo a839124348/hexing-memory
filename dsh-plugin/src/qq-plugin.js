@@ -45,6 +45,26 @@ function repoAnswer() {
   ].join('\n');
 }
 
+// 格物：配套的上下文插件，和核星互不影响。群友问起时给固定回复。
+const GEWU_URL = 'https://github.com/a839124348/dsh-gewu';
+const GEWU_VERSION = 'v0.1.0';
+// 只认「名字 + 意图」：光提“格物致知”不触发，免得把闲聊当提问。
+// 模糊的问法交给模型（support-kb 里有这一段），固定回复只用于明确的索取。
+function wantsGewuAnswer(text) {
+  const s = String(text || '');
+  if (!/(格物(?!致知)|gewu)/i.test(s)) return false;
+  return /(插件|安装|装|地址|仓库|链接|github|下载|怎么用|是什么|介绍|在哪)/i.test(s);
+}
+function gewuAnswer() {
+  return [
+    '格物 / gewu（DSH 插件）',
+    '让模型只看结果，不反复读自己的旧草稿。',
+    `版本：${GEWU_VERSION}`,
+    `仓库：${GEWU_URL}`,
+    '装法：把仓库里的 INSTALL-FOR-AI.md 整份发给 DSH 里的模型，说「按这个装」。',
+  ].join('\n');
+}
+
 const { createTransport } = require(path.join(QQ_CORE, 'transport.js'));
 const { classify, shouldHandle, ROUTES } = require(path.join(QQ_CORE, 'router.js'));
 const { GroupBoard } = require(path.join(QQ_CORE, 'group-board.js'));
@@ -731,10 +751,13 @@ export function apply(ctx, rawConfig = {}) {
         await enqueueGroup(msg.groupId, async () => {
           let reply;
           try {
-            // 群友 @ 要仓库地址：固定回复，保证带上版本号和卖点，不靠模型自由发挥。
-            reply = wantsRepoAnswer(msg.text)
-              ? repoAnswer()
-              : await groupResponder.reply({ system: groupSystem, user: groupUser });
+            // 群友 @ 问地址：固定回复，不靠模型自由发挥。
+            // 先认「格物」再认核星——repoAnswer 的正则含「地址/链接」，会把格物也吞进去。
+            reply = wantsGewuAnswer(msg.text)
+              ? gewuAnswer()
+              : wantsRepoAnswer(msg.text)
+                ? repoAnswer()
+                : await groupResponder.reply({ system: groupSystem, user: groupUser });
           } catch (e) {
             log.error(`群聊 stateless 回复失败：${e.message}`);
             return;
