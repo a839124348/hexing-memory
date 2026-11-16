@@ -1918,7 +1918,7 @@ export function apply(ctx: Context) {
   // ── 公开客服知识库（私聊也能读；群聊原本就注入） ─────
   ctx.tools.register(defineTool({
     name: 'memory_support',
-    description: '只读核星记忆的公开客服知识库（common/support-kb.md）。用户问仓库地址、怎么安装、收费、隐私、QQ 接入、旧版本这类公开问题时先调用；只回答公开资料，不透露私事/私聊记忆/密钥，不把它写进记忆。',
+    description: '只读核星记忆的公开客服知识库（common/support-kb.md）。用户问仓库地址、怎么安装、收费、隐私、QQ 接入、旧版本，或问核星 / 格物 / 某个插件是什么、能做什么时先调用；只回答公开资料，不透露私事/私聊记忆/密钥，不把它写进记忆。',
     parameters: {} as any,
     output: {
       schema: { type: 'object', additionalProperties: true },

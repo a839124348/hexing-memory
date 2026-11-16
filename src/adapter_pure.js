@@ -120,7 +120,7 @@ function composeCommonText({ profile, resident, residentExtra, manualIndex, chai
     ...(onboarding ? ['', String(onboarding).trim()] : []),
     ...(inheritance ? ['', String(inheritance).trim()] : []),
     '',
-    '公开资料入口：用户问仓库地址、安装、收费、隐私、QQ 接入时，先调 memory_support（只读 common/support-kb.md）。',
+    '公开资料入口：用户问仓库地址、安装、收费、隐私、QQ 接入，或问核星 / 格物 / 某个插件是什么时，先调 memory_support（只读 common/support-kb.md）。',
   ].join('\n');
 
   if (head.length >= maxChars) {
