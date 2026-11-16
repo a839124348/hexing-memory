@@ -47,7 +47,7 @@ function repoAnswer() {
 
 // 格物：配套的上下文插件，和核星互不影响。群友问起时给固定回复。
 const GEWU_URL = 'https://github.com/a839124348/dsh-gewu';
-const GEWU_VERSION = 'v0.1.0';
+const GEWU_VERSION = 'v0.2.0';
 // 只认「名字 + 意图」：光提“格物致知”不触发，免得把闲聊当提问。
 // 模糊的问法交给模型（support-kb 里有这一段），固定回复只用于明确的索取。
 function wantsGewuAnswer(text) {
@@ -62,6 +62,7 @@ function gewuAnswer() {
     `版本：${GEWU_VERSION}`,
     `仓库：${GEWU_URL}`,
     '装法：把仓库里的 INSTALL-FOR-AI.md 整份发给 DSH 里的模型，说「按这个装」。',
+    '注意：v0.1.0 在 DSH 0.1.3+ 上无效，装了旧版的请直接升级到 v0.2.0。',
   ].join('\n');
 }
 
