@@ -383,6 +383,116 @@ class ChainStore {
   }
 
   /**
+   * 把一条链里同一日期的多个未作废节点合并成一条。
+   * 用于修复已经被提炼 LLM 写碎的「项目链-*」；同一天只留一条，跨天保留。
+   *
+   * - 默认 dryRun=true，只返回计划，不改文件；
+   * - dryRun=false 时先备份整条链，再合并文本/refs/projectDir/mergeCount；
+   * - 只合并未 superseded 节点，已作废历史原样保留。
+   * @param {string} name 链名
+   * @param {{dryRun?:boolean}} opt
+   */
+  mergeDays(name, opt = {}) {
+    return withWriteLock(this.root, () => {
+      const chainName = String(name || '').trim();
+      if (!chainName) return { ok: false, error: 'mergeDays 需要链名' };
+      const c = this._read(chainName);
+      if (!c) return { ok: false, error: '链不存在：' + chainName };
+      const nodes = Array.isArray(c.nodes) ? c.nodes : [];
+
+      const groups = new Map();
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (!n || n.superseded) continue;
+        const day = String(n.t || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+        if (!groups.has(day)) groups.set(day, []);
+        groups.get(day).push(i);
+      }
+
+      const plans = [];
+      for (const [day, indices] of groups) {
+        if (indices.length > 1) plans.push({ day, before: indices.length, indices });
+      }
+      const before = nodes.length;
+      const after = before - plans.reduce((n, p) => n + (p.before - 1), 0);
+      const summary = plans.map((p) => ({ day: p.day, before: p.before, after: 1 }));
+      if (!plans.length) {
+        return { ok: true, name: chainName, changed: false, before, after, days: 0, plans: [] };
+      }
+      if (opt.dryRun !== false) {
+        return { ok: true, name: chainName, changed: false, dryRun: true, before, after, days: plans.length, plans: summary };
+      }
+
+      const backup = this._backup(chainName);
+      if (!backup) return { ok: false, error: '备份失败，未改链' };
+
+      const replaceAt = new Map();
+      const skip = new Set();
+      for (const p of plans) {
+        const group = p.indices.map((i) => nodes[i]);
+        const refs = [];
+        const seenRefs = new Set();
+        const parts = [];
+        const seenText = new Set();
+        let refsTotal = 0;
+        let projectDir = '';
+        for (const n of group) {
+          const text = String(n.text || '').trim();
+          if (text) {
+            const head = text.split('\n')[0];
+            if (!seenText.has(head)) {
+              seenText.add(head);
+              parts.push(text);
+            }
+          }
+          const list = Array.isArray(n.refs) ? n.refs : (Array.isArray(n.rawIds) ? n.rawIds : []);
+          refsTotal = Math.max(refsTotal, Number(n.refsTotal) || list.length);
+          for (const r of list) {
+            const key = String(r || '').trim();
+            if (!key || seenRefs.has(key)) continue;
+            seenRefs.add(key);
+            refs.push(key);
+          }
+          if (!projectDir && n.projectDir) projectDir = String(n.projectDir);
+        }
+        const base = {
+          ...nodes[p.indices[0]],
+          type: group.every((n) => n.type === 'state') ? 'state' : 'event',
+          text: parts.join('；'),
+          mergeCount: group.reduce((n, x) => n + (Number(x.mergeCount) || 1), 0),
+          mergedAt: new Date().toISOString(),
+        };
+        if (refs.length) base.refs = refs.slice(0, MAX_REFS);
+        else delete base.refs;
+        if (refsTotal > Math.min(refs.length, MAX_REFS)) {
+          base.refsTotal = refsTotal;
+          base.refsTruncated = true;
+        } else {
+          delete base.refsTotal;
+          delete base.refsTruncated;
+        }
+        if (projectDir) base.projectDir = projectDir;
+        replaceAt.set(p.indices[0], base);
+        for (const i of p.indices.slice(1)) skip.add(i);
+      }
+
+      const next = [];
+      for (let i = 0; i < nodes.length; i++) {
+        if (skip.has(i)) continue;
+        next.push(replaceAt.has(i) ? replaceAt.get(i) : nodes[i]);
+      }
+      c.nodes = next;
+      c.updatedAt = new Date().toISOString();
+      this._write(c);
+      return {
+        ok: true, name: chainName, changed: true, before, after: next.length,
+        days: plans.length, backup, plans: summary, ...headerFlags(c),
+      };
+    });
+  }
+
+  /**
    * 纠正错节点：把 from 链里的指定节点移到 to 链（默认日常）。
    * - 不是删除：目标链保留一份副本，带 movedFrom/movedAt/movedReason；
    * - 源链移除该节点，避免它继续出现在原来的链里；

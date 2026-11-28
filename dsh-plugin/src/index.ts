@@ -1868,10 +1868,10 @@ export function apply(ctx: Context) {
   // 链负责"直接给出答案"，不让人每次都去翻原文。
   ctx.tools.register(defineTool({
     name: 'memory_chain',
-    description: '访问链网（以「核星」为中心的树）。用户问"我喜欢什么/我们经历过什么/这个项目怎么样"之类，先看链——链里常常直接有答案。action：spec（读提炼规范，发现分类/节点不对时先读它）／tree（看全貌）／get（读一条链；大链默认前3后3+中间抽样，可用 offset/limit/full）／append（往链里加节点；链不存在时建链，父链只能是核星、九个默认根或已有链，最多 4 层）／header（写链头概览，建议 ≤200 字，硬上限 500）／audit（体检：孤儿链、空链、重复节点、待补链头、链概览、测试或演示链、学习链疑似教学过程）／move（纠错：把某条链里的指定节点移到日常等目标链；先 audit，用户明确确认后带 confirm=true）／repair（批量修复旧链条：去重 + 把所有学习链疑似教学过程移到日常；先 audit，用户确认后带 confirm=true）／drop（只删已经空掉的测试/错链；先清空、再确认）。用户说「旧链修复/把链网过一遍」时走 spec→audit→逐链 get→计划→确认后 repair/move/drop。**get 返回 needHeader=true 时，读完顺手用 header 写一段 ≤200 字概览。**',
+    description: '访问链网（以「核星」为中心的树）。用户问"我喜欢什么/我们经历过什么/这个项目怎么样"之类，先看链——链里常常直接有答案。action：spec（读提炼规范，发现分类/节点不对时先读它）／tree（看全貌）／get（读一条链；大链默认前3后3+中间抽样，可用 offset/limit/full）／append（往链里加节点；链不存在时建链，父链只能是核星、九个默认根或已有链，最多 4 层）／header（写链头概览，建议 ≤200 字，硬上限 500）／audit（体检：孤儿链、空链、重复节点、待补链头、链概览、测试或演示链、学习链疑似教学过程）／move（纠错：把某条链里的指定节点移到日常等目标链；先 audit，用户明确确认后带 confirm=true）／repair（批量修复旧链条：去重 + 把所有学习链疑似教学过程移到日常；先 audit，用户确认后带 confirm=true）／merge_days（把项目链里同一天的多条节点合并成一条；先 dryRun=true 看计划，确认后 dryRun=false + confirm=true 执行，写前自动备份）／drop（只删已经空掉的测试/错链；先清空、再确认）。用户说「旧链修复/把链网过一遍」时走 spec→audit→逐链 get→计划→确认后 repair/move/merge_days/drop。**get 返回 needHeader=true 时，读完顺手用 header 写一段 ≤200 字概览。**',
     parameters: {
-      action: { type: 'string', required: true, description: 'spec / tree / get / append / header / audit / move / repair / drop' },
-      name: { type: 'string', description: '链名，如「身份链」「项目链-xxx」（get/append/header/move 必填；move 是源链）' },
+      action: { type: 'string', required: true, description: 'spec / tree / get / append / header / audit / move / repair / merge_days / drop' },
+      name: { type: 'string', description: '链名，如「身份链」「项目链-xxx」（get/append/header/move/merge_days 必填；move 是源链）' },
       text: { type: 'string', description: 'append：节点正文；header：新的头部概览（建议 ≤200 字，硬上限 500）' },
       who: { type: 'string', description: 'append：这条属于谁——我 / 你 / 我们' },
       type: { type: 'string', description: 'append：event（事件，永不推翻）或 state（状态，可被推翻）' },
@@ -1883,7 +1883,8 @@ export function apply(ctx: Context) {
       indices: { type: 'array', items: { type: 'number' }, description: 'move：要移动的源链节点下标（audit/get 返回的 index(indices)，最多 50 个）' },
       to: { type: 'string', description: 'move：目标链，默认「日常」；只能是已有链或九个默认根' },
       reason: { type: 'string', description: 'move：移动原因，如「教学过程，不是学习结论」' },
-      confirm: { type: 'boolean', description: 'move/repair/drop：必须 true。先让用户确认要移动/修复/删除什么，再执行' },
+      confirm: { type: 'boolean', description: 'move/repair/merge_days/drop：必须 true。先让用户确认要移动/修复/合并/删除什么，再执行' },
+      dryRun: { type: 'boolean', description: 'merge_days：默认 true，只返回合并计划；确认后传 false + confirm=true 才写链' },
       mode: { type: 'string', description: 'repair：all（默认，去重 + 学习链教学过程）/ learning（只移学习链）/ duplicates（只去重）' },
       dropEmptyTest: { type: 'boolean', description: 'repair：清空后顺手删掉 0 节点的测试/演示链（删前备份）' },
     } as any,
@@ -1954,6 +1955,28 @@ export function apply(ctx: Context) {
           疑似学习过程: learningSuspects.slice(0, 50),
           疑似学习过程总数: learningSuspects.length,
         })
+      }
+
+      if (action === 'merge_days') {
+        const g = manualGate()
+        if (!g.ok) return g
+        const chainName = String(args.name || '').trim()
+        if (!/^项目链[-_]/.test(chainName)) {
+          return { ok: false, error: 'merge_days 只处理「项目链-*」；不要合并其它链' }
+        }
+        const dryRun = args.dryRun !== false
+        if (!dryRun && args.confirm !== true) {
+          return { ok: false, error: 'merge_days 写链需要 dryRun=false + confirm=true；先 dryRun 看计划' }
+        }
+        try {
+          const r = app.chain.mergeDays(chainName, { dryRun })
+          if (r.ok && r.changed) {
+            try { await app.chainSearch.buildIndex() } catch (e) { /* 索引不可用不影响链文件 */ }
+          }
+          return cleanJson(r)
+        } catch (e: any) {
+          return { ok: false, error: 'merge_days 失败：' + (e && e.message ? e.message : e) }
+        }
       }
 
       if (action === 'get') {

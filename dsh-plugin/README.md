@@ -77,7 +77,7 @@ dsh --profile web --patch ./dsh-plugin/cordis.local.yml
 | `memory_common` | 读常识层 | 手动刷新（正常由请求前自动注入） |
 | `memory_manual` | 分节读 RULES、记录进度、`ack` 解锁 | 首次安装/升级先通读；迁移前必读 |
 | `memory_identity` | 写身份四段（空字段才填，改已有值要用户明确同意） | 用户自报名字 / 关系 |
-| `memory_chain` | 链网：tree / get（大链 digest / offset / full）/ append / header / audit | 用户问“我们经历过什么 / 这个项目”；get 返回 needHeader 时顺手写 header |
+| `memory_chain` | 链网：tree / get（大链 digest / offset / full）/ append / header / audit / merge_days | 用户问“我们经历过什么 / 这个项目”；get 返回 needHeader 时顺手写 header；项目链写碎时用 merge_days 按天合并 |
 | `memory_topic` | 话题栈 / 创意池：list / get / add / promote / close / merge | 想法累计 ≥5 成立创意池；想法立项升格项目链 |
 
 > 提炼不是工具，是后台进程：草稿 ≥100 条立即跑，否则最老草稿满 10 分钟跑一次；对话结束/重启也会补。

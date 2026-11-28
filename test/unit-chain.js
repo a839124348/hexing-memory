@@ -244,6 +244,30 @@ const cs = new ChainStore(TMP);
   check('空文本拒绝 upsertDay', cs.upsertDay('日常', { text: '  ' }).ok === false);
 }
 
+// 16. mergeDays：修复已经写碎的项目链，同一天只留一条
+{
+  cs.create('项目链-合并测试', '项目');
+  cs.append('项目链-合并测试', { t: '2026-11-25 09:00', type: 'event', text: '目标一', refs: ['raw-a'], projectDir: 'D:/项目/示例' });
+  cs.append('项目链-合并测试', { t: '2026-11-25 11:00', type: 'event', text: '目标二', refs: ['raw-b'] });
+  cs.append('项目链-合并测试', { t: '2026-11-26 09:00', type: 'event', text: '第二天目标' });
+
+  const before = cs.get('项目链-合并测试').nodes.length;
+  const dry = cs.mergeDays('项目链-合并测试');
+  check('mergeDays 默认 dryRun 不改链', dry.ok && dry.dryRun === true && dry.changed === false && cs.get('项目链-合并测试').nodes.length === before, JSON.stringify(dry));
+  check('mergeDays 计划按天合并', dry.before === 3 && dry.after === 2 && dry.days === 1, JSON.stringify({ before: dry.before, after: dry.after }));
+
+  const r = cs.mergeDays('项目链-合并测试', { dryRun: false });
+  const nodes = cs.get('项目链-合并测试').nodes;
+  check('mergeDays 执行后节点减为 2', r.ok && r.changed === true && nodes.length === 2, JSON.stringify(r));
+  check('mergeDays 有备份', !!r.backup && fs.existsSync(r.backup));
+  check('同一天文本合并', nodes[0].text.includes('目标一') && nodes[0].text.includes('目标二') && !nodes[0].text.includes('第二天目标'));
+  check('跨天保留', nodes[1].text.includes('第二天目标'));
+  check('refs 并集', JSON.stringify(nodes[0].refs) === JSON.stringify(['raw-a', 'raw-b']), JSON.stringify(nodes[0].refs));
+  check('projectDir 保留', nodes[0].projectDir === 'D:/项目/示例', String(nodes[0].projectDir));
+  check('mergeCount 记录合并数量', nodes[0].mergeCount === 2, String(nodes[0].mergeCount));
+  check('mergeDays 不存在链拒绝', cs.mergeDays('不存在的项目链').ok === false);
+}
+
 console.log('');
 console.log('结果：' + pass + '/' + (pass + fails.length) + ' 通过');
 fs.rmSync(TMP, { recursive: true, force: true });
