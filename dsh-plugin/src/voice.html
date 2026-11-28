@@ -87,7 +87,7 @@
   <section class="card">
     <div class="kicker">V O I C E</div>
     <h1>鱼的声音</h1>
-    <p class="sub">DeepSeek TTS · 本机播放。开启后可以试听，也可以让鱼读今天的心路历程。</p>
+    <p class="sub">DeepSeek TTS 或 Breeze TTS · 本机播放。开启后可以试听，也可以让鱼读今天的心路历程。</p>
 
     <div id="notice" class="notice" hidden></div>
 
@@ -100,6 +100,27 @@
     </div>
 
     <div class="row">
+      <div>
+        <div class="label">后端</div>
+        <div class="hint">Breeze 需要自己的 key 和 voice_id；免费积分每天要在网页手动领，用完会回落到 DeepSeek</div>
+      </div>
+      <div class="voices">
+        <label class="voice"><input type="radio" name="provider" value="deepseek">DeepSeek</label>
+        <label class="voice"><input type="radio" name="provider" value="breeze">Breeze</label>
+      </div>
+    </div>
+
+    <div class="row" id="rowBreeze" style="display:block">
+      <div class="label">Breeze 设置</div>
+      <div class="hint">voice_id 在 Breeze 工作台里选一个音色后复制（<code>voc_</code> 开头）；key 放数据目录的 <code>breeze-key.txt</code>，或设 <code>BREEZE_API_KEY</code></div>
+      <div class="actions" style="flex-direction:column;align-items:stretch;gap:8px;margin-top:8px">
+        <input id="breezeVoice" placeholder="voc_xxxxxxxx" style="width:100%;border:1px solid var(--line);border-radius:10px;background:#0d131c;color:var(--text);padding:10px 12px;font:inherit;font-size:13px">
+        <input id="breezeModel" placeholder="breeze-tts-2" style="width:100%;border:1px solid var(--line);border-radius:10px;background:#0d131c;color:var(--text);padding:10px 12px;font:inherit;font-size:13px">
+        <input id="breezeNotes" placeholder="表演指令（可选，例如：轻声、疲惫一点）" style="width:100%;border:1px solid var(--line);border-radius:10px;background:#0d131c;color:var(--text);padding:10px 12px;font:inherit;font-size:13px">
+      </div>
+    </div>
+
+    <div class="row" id="rowVoice">
       <div>
         <div class="label">音色</div>
         <div class="hint">stella 女声 · tide 男声</div>
@@ -131,11 +152,16 @@
   </section>
 </main>
 
-<div class="foot">语音由 DeepSeek TTS 生成；文本只发给你配置的 API，不写进记忆。</div>
+<div class="foot">语音由你选的后端生成（DeepSeek / Breeze）；文本只发给你配置的 API，不写进记忆。两家都是第三方，私密内容介意就别念。</div>
 
 <script>
   const $ = (id) => document.getElementById(id);
-  let state = { enabled: false, voice_id: 'stella', configured: false, diaryToday: 0 };
+  let state = {
+    enabled: false, provider: 'deepseek', voice_id: 'stella',
+    breeze_voice_id: '', breeze_model: 'breeze-tts-2', breeze_instructions: '',
+    configured: false, deepseek_configured: false, breeze_configured: false,
+    diaryToday: 0,
+  };
   let audioUrl = '';
 
   function setStatus(text, warn) {
@@ -146,16 +172,36 @@
 
   function apply() {
     $('enabled').checked = !!state.enabled;
+    document.querySelectorAll('input[name=provider]').forEach((r) => {
+      r.checked = r.value === (state.provider || 'deepseek');
+    });
     document.querySelectorAll('input[name=voice]').forEach((r) => {
       r.checked = r.value === (state.voice_id || 'stella');
     });
+    $('breezeVoice').value = state.breeze_voice_id || '';
+    $('breezeModel').value = state.breeze_model || 'breeze-tts-2';
+    $('breezeNotes').value = state.breeze_instructions || '';
+
+    const isBreeze = (state.provider || 'deepseek') === 'breeze';
+    $('rowBreeze').style.display = isBreeze ? 'block' : 'none';
+    $('rowVoice').style.display = isBreeze ? 'none' : 'flex';
+
     const notice = $('notice');
-    if (!state.configured) {
-      notice.hidden = false;
-      notice.textContent = '还没配置 DEEPSEEK_API_KEY。在启动 DSH 的环境里设一次，或把 key 放到本机数据目录的 voice-key.txt，然后重启 DSH。';
-    } else {
-      notice.hidden = true;
+    let msg = '';
+    if (!state.enabled) {
+      msg = '';   // 没开就不提示配置，免得像报错
+    } else if (isBreeze && !state.breeze_configured && !state.deepseek_configured) {
+      msg = 'Breeze 还没配 key：把 key 放到数据目录的 breeze-key.txt（或设 BREEZE_API_KEY），再重启 DSH。';
+    } else if (isBreeze && !state.breeze_configured) {
+      msg = 'Breeze 没配 key，现在会全部回落到 DeepSeek。要用 Breeze 就把 key 放到 breeze-key.txt，再重启 DSH。';
+    } else if (isBreeze && !state.breeze_voice_id) {
+      msg = 'Breeze 的 voice_id 还没填：去工作台选一个音色，把 voc_ 开头的 id 粘到上面。没填之前会回落到 DeepSeek。';
+    } else if (!isBreeze && !state.deepseek_configured) {
+      msg = '还没配置 DEEPSEEK_API_KEY。在启动 DSH 的环境里设一次，或把 key 放到本机数据目录的 voice-key.txt，然后重启 DSH。';
     }
+    notice.hidden = !msg;
+    notice.textContent = msg;
+
     $('previewBtn').disabled = !state.enabled || !state.configured;
     $('diaryBtn').disabled = !state.enabled || !state.configured;
     $('diaryHint').textContent = state.diaryToday
@@ -174,9 +220,14 @@
 
   async function save() {
     const picked = document.querySelector('input[name=voice]:checked');
+    const pickedProvider = document.querySelector('input[name=provider]:checked');
     const body = {
       enabled: $('enabled').checked,
+      provider: (pickedProvider && pickedProvider.value) || state.provider || 'deepseek',
       voice_id: (picked && picked.value) || state.voice_id,
+      breeze_voice_id: $('breezeVoice').value.trim(),
+      breeze_model: $('breezeModel').value.trim() || 'breeze-tts-2',
+      breeze_instructions: $('breezeNotes').value.trim(),
     };
     try {
       const r = await fetch('/api/voice', {
@@ -214,8 +265,18 @@
         try { const j = await r.json(); msg = (j && j.error) || msg; } catch (e) { /* ignore */ }
         setStatus(msg, true); return;
       }
+      const used = r.headers.get('x-voice-provider') || '';
+      const fellBack = r.headers.get('x-voice-fallback') === '1';
+      let note = '';
+      try {
+        const b64 = r.headers.get('x-voice-note-b64');
+        if (b64) {
+          const bin = atob(b64);
+          note = new TextDecoder('utf-8').decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+        }
+      } catch (e) { /* ignore */ }
       await play(await r.blob());
-      setStatus('', false);
+      setStatus(fellBack ? (note || ('已回落到 ' + used)) : '', !!fellBack);
     } catch (e) {
       setStatus('合成失败：' + e, true);
     }
@@ -223,6 +284,13 @@
 
   $('enabled').onchange = save;
   document.querySelectorAll('input[name=voice]').forEach((r) => { r.onchange = save; });
+  document.querySelectorAll('input[name=provider]').forEach((r) => {
+    r.onchange = () => { state.provider = r.value; apply(); save(); };
+  });
+  ['breezeVoice', 'breezeModel', 'breezeNotes'].forEach((id) => {
+    $(id).onchange = save;
+    $(id).onblur = save;
+  });
   $('previewBtn').onclick = () => {
     const text = $('previewText').value.trim();
     if (!text) { setStatus('先写一句试听文本', true); return; }

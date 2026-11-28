@@ -36,6 +36,9 @@ QQ ↔ NapCat / LLOneBot（OneBot 11）
       ↕
 qq-bridge/src/onebot.js        收发
       ↕
+qq-bridge/src/onebot-transport.js  出站段（at / face / image）
+qq-bridge/src/stickers.js      图片表情库（导入、命名、转 image 段）
+      ↕
 dsh-plugin/src/qq-plugin.js    插件壳
       ↕
 DSH session（qq:owner / qq:group:<gid> / 绑定的已有会话）
@@ -175,7 +178,7 @@ node tools/list-sessions.js
 - 不内置 NapCat / LLOneBot，不提供账号；
 - 不做 QQ 协议逆向 / Hook；
 - 群消息不写主记忆；群友 24h 分板已接，只存该群友自己的 @ 会话；群会话永远不绑定主会话；
-- 出站闸门已接：kill switch、去重、群限流、免打扰；项目公开白名单已接（见 4.5）；PII 内容过滤还没接。
+- 出站闸门已接：kill switch、去重、群限流、免打扰；项目公开白名单已接（见 4.5）；图片表情库已接（见 4.6，仅 OneBot）；PII 内容过滤还没接。
 
 ## 4.5 公开项目白名单
 
@@ -199,6 +202,18 @@ node tools/list-sessions.js
 - 只有 `public: true` 的条目会进群上下文；
 - 只读 `name/summary/links`，不读链、不读私聊记忆；
 - 没标 public、文件不存在、JSON 坏了 → 群聊说“没有公开项目”，不猜。
+
+## 4.6 图片表情库
+
+DSH 左侧栏「QQ 接入」右上角有「图片表情库」入口；也可以直接开 `http://127.0.0.1:3099/qq-stickers`。
+
+- 支持 png / jpg / gif / webp，单张 ≤2MB；名字唯一，可加标签和说明；
+- 文件落在 `%APPDATA%\dsh-memory\qq\stickers\`，清单是 `qq\stickers.json`；
+- 停用的表情不会出现在给模型的提示里；删除会同时删本地图片；
+- 群聊 stateless 的 system 提示里会自动带「名字 + 标签」，模型写 `[sticker:名字]`，OneBot 出站时转成 image 段；
+- 专用 `qq:owner` 私聊在**第一次投递**时带一次提示，之后不重复刷；绑定主会话不自动注入，避免污染主上下文；
+- **只支持 OneBot**。QQ 官方机器人不走 OneBot 图片段，切到 official 后这个库不生效；
+- 模型只看到名字和标签，看不到图片内容；所以名字要起得能分辨（「猫猫大笑」比「表情1」好）。
 
 ## 5. 日常维护
 

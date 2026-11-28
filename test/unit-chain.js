@@ -196,6 +196,54 @@ const cs = new ChainStore(TMP);
   check('超过 4 层被拒绝', deep.ok === false && /超过/.test(deep.error), JSON.stringify(deep));
 }
 
+// 14. append 保留 refs（原文来源）
+{
+  cs.create('来源测试', '核星');
+  const r = cs.append('来源测试', { t: '2026-11-25 09:00', type: 'event', text: '带来源的节点', refs: ['raw-1', 'raw-2', 'raw-1'] });
+  const n = cs.get('来源测试').nodes[0];
+  check('append 保留 refs', r.ok && JSON.stringify(n.refs) === JSON.stringify(['raw-1', 'raw-2']), JSON.stringify(n.refs));
+  const r2 = cs.append('来源测试', { t: '2026-11-25 09:01', type: 'event', text: 'rawIds 也认', rawIds: ['raw-3'], projectDir: 'D:/项目/示例' });
+  check('append 兼容 rawIds', JSON.stringify(cs.get('来源测试').nodes[1].refs) === JSON.stringify(['raw-3']));
+  check('append 保留 projectDir', cs.get('来源测试').nodes[1].projectDir === 'D:/项目/示例');
+  check('空 refs 不写字段', cs.append('来源测试', { text: '无来源' }).ok && !('refs' in cs.get('来源测试').nodes[2]));
+
+  // 一次段压缩可能带 100+ 条原始 turn；上限要够，超限要留总数。
+  const many = Array.from({ length: 104 }, (_, i) => 't-' + i);
+  cs.append('来源测试', { t: '2026-11-25 09:02', type: 'event', text: '段压缩原文链接', refs: many });
+  const n104 = cs.get('来源测试').nodes[3];
+  check('104 条 refs 不截断', n104.refs.length === 104 && !n104.refsTruncated, String(n104.refs.length));
+
+  const huge = Array.from({ length: 250 }, (_, i) => 'h-' + i);
+  cs.append('来源测试', { t: '2026-11-25 09:03', type: 'event', text: '超长原文链接', refs: huge });
+  const n250 = cs.get('来源测试').nodes[4];
+  check('超限 refs 截到 200 并记总数', n250.refs.length === 200 && n250.refsTotal === 250 && n250.refsTruncated === true, JSON.stringify({ refs: n250.refs.length, total: n250.refsTotal }));
+}
+
+// 15. upsertDay：日常/项目链同一天只留一条，合并文本和来源
+{
+  cs.create('日常', '核星');
+  const r1 = cs.upsertDay('日常', { t: '2026-11-25 09:00', type: 'event', text: '上午写代码', refs: ['raw-a'] });
+  check('upsertDay 首条新增', r1.ok && r1.merged === false && cs.get('日常').nodes.length === 1, JSON.stringify(r1));
+
+  const r2 = cs.upsertDay('日常', { t: '2026-11-25 15:00', type: 'event', text: '下午调索引', refs: ['raw-b'] });
+  const dayNodes = cs.get('日常').nodes;
+  check('upsertDay 同日合并不新增', r2.ok && r2.merged === true && dayNodes.length === 1, JSON.stringify(r2));
+  check('合并文本含两条', dayNodes[0].text.includes('上午写代码') && dayNodes[0].text.includes('下午调索引'));
+  check('合并保留两边来源', JSON.stringify(dayNodes[0].refs) === JSON.stringify(['raw-a', 'raw-b']), JSON.stringify(dayNodes[0].refs));
+  check('mergeCount 递增', dayNodes[0].mergeCount === 2, String(dayNodes[0].mergeCount));
+  check('合并前有备份', !!r2.backup && fs.existsSync(r2.backup));
+
+  const r3 = cs.upsertDay('日常', { t: '2026-11-25 16:00', type: 'event', text: '下午调索引', refs: ['raw-c'] });
+  const after3 = cs.get('日常').nodes[0];
+  check('重复要点不加文本', r3.ok && r3.skipped === true && after3.text.split('下午调索引').length === 2, JSON.stringify(r3));
+  check('重复要点仍补来源', after3.refs.includes('raw-c'));
+
+  const r4 = cs.upsertDay('日常', { t: '2026-11-26 09:00', type: 'event', text: '第二天' });
+  check('不同天各一条', r4.ok && r4.merged === false && cs.get('日常').nodes.length === 2);
+  check('不存在的链拒绝 upsertDay', cs.upsertDay('不存在的链', { text: 'x' }).ok === false);
+  check('空文本拒绝 upsertDay', cs.upsertDay('日常', { text: '  ' }).ok === false);
+}
+
 console.log('');
 console.log('结果：' + pass + '/' + (pass + fails.length) + ' 通过');
 fs.rmSync(TMP, { recursive: true, force: true });

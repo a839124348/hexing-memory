@@ -27,8 +27,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const QQ_CORE = path.join(__dirname, '..', '..', 'qq-bridge', 'src');
 
 const REPO_URL = 'https://github.com/a839124348/hexing-memory';
-const SITE_URL = 'https://gerenwangzhan-dpj7dz4w72q3.edgeone.dev/hexing.html';
-let REPO_VERSION = 'v0.4.7';
+const SITE_URL = 'https://mozi1.top/';
+let REPO_VERSION = 'v0.4.9';
 try {
   REPO_VERSION = 'v' + JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version;
 } catch (e) { /* 读不到就退回常量 */ }
@@ -47,7 +47,7 @@ function repoAnswer() {
 
 // 格物：配套的上下文插件，和核星互不影响。群友问起时给固定回复。
 const GEWU_URL = 'https://github.com/a839124348/dsh-gewu';
-const GEWU_VERSION = 'v0.2.1';
+const GEWU_VERSION = 'v0.3.0';
 // 只认「名字 + 意图」：光提“格物致知”不触发，免得把闲聊当提问。
 // 模糊的问法交给模型（support-kb 里有这一段），固定回复只用于明确的索取。
 function wantsGewuAnswer(text) {
@@ -76,6 +76,7 @@ const { loadPublicProjects, formatPublicProjects } = require(path.join(QQ_CORE, 
 const { loadSupportKb, formatSupportKb } = require(path.join(QQ_CORE, 'support-kb.js'));
 const { loadPublicIdentity } = require(path.join(QQ_CORE, 'public-identity.js'));
 const { listSessions, localTime } = require(path.join(QQ_CORE, 'session-catalog.js'));
+const { loadLibrary, stickerHint } = require(path.join(QQ_CORE, 'stickers.js'));
 
 export const name = 'hexing-qq';
 export const inject = ['agents', 'agentPresets', 'workspaceRegistry', 'sessions', 'timer', 'tools', 'llm'];
@@ -94,6 +95,8 @@ const DEFAULTS = {
   groupEnabled: false,
   // stateless：群聊不建 DSH 会话，只走 24h 分板 + 一次性回复；
   // session：旧行为（一个群一个 DSH 会话），留作回退。
+  // 群聊是水文：不写核星主记忆，压缩可全丢；文件由用户自己保存，
+  // 保存下来的文件才成为项目内容。
   groupMode: 'stateless',
   cwd: '~/.dsh/qq-workspace',
   qqRoot: '',
@@ -169,6 +172,18 @@ function stripLeadingMentions(text, names) {
     }
   }
   return remaining;
+}
+
+// 群聊是 stateless 的一次 LLM 调用，system 由这里拼；把图片表情名字带上，
+// 模型才知道 [sticker:名字] 可以写。官方机器人没有 OneBot 图片段，不提示。
+function stickerHintFor(cfg) {
+  if (!cfg || cfg.transport !== 'onebot') return '';
+  try {
+    const lib = loadLibrary(path.join(cfg.qqRoot, 'stickers.json'));
+    return stickerHint(lib);
+  } catch (e) {
+    return '';
+  }
 }
 
 function expandHome(p) {
@@ -568,6 +583,8 @@ export function apply(ctx, rawConfig = {}) {
     sessionMap,
     logger: log,
     guard,
+    // 唤醒回复只在第三方 OneBot 接入时允许发到私聊；官方 bot 与群聊都不放行。
+    allowWakePrivate: cfg.transport === 'onebot',
     send: async (chat, text) => {
       if (chat.kind === 'private') {
         await transport.reply(chat, text, { mentionSender: false });
@@ -712,6 +729,8 @@ export function apply(ctx, rawConfig = {}) {
         { ...cfg, ownerGroupName },
         loadPublicIdentity(cfg.memoryRoot),
       );
+      const stickers = stickerHintFor(cfg);
+      if (stickers) groupSystem += '\n\n' + stickers;
       groupUser = `${publicText}\n\n${supportText ? supportText + '\n\n' : ''}[群 ${groupName || msg.groupId}（${msg.groupId}）/ 成员 ${msg.userId}（${senderName}）${memberTag} 最近 24h @ 记录]\n${historyText}\n\n[当前 @]\n${msg.text}`;
       text = `${groupSystem}\n\n${groupUser}`;
     }
@@ -720,6 +739,8 @@ export function apply(ctx, rawConfig = {}) {
     // 绑定到用户已有会话时不改名，保留用户自己的标题。
     const binding = isOwner ? effectiveBinding() : null;
     const boundSessionId = binding ? binding.ownerSessionId : '';
+    // 专用 owner 会话第一次投递时带上图片表情名字；绑定主会话不加，避免污染主上下文。
+    const ownerHint = isOwner && !boundSessionId ? stickerHintFor(cfg) : '';
     const title = isOwner
       ? (boundSessionId ? '' : String(cfg.privateTitle || '').trim())
       : (groupName || `QQ群 ${msg.groupId}`);
@@ -744,10 +765,11 @@ export function apply(ctx, rawConfig = {}) {
               chat,
               text: msg.text,
               title: String(cfg.privateTitle || '').trim(),
+              hint: ownerHint,
             });
           }
         } else {
-          await sessionMap.deliver({ chatKey, chat, text: msg.text, title });
+          await sessionMap.deliver({ chatKey, chat, text: msg.text, title, hint: ownerHint });
         }
       } else if (useStatelessGroup) {
         // 群聊不建 DSH 会话：24h 分板 + 一次 LLM 调用，回完即走。

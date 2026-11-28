@@ -1,0 +1,221 @@
+/**
+ * 鱼的声音 · 后端切换单测
+ * 跑法：node test/unit-voice-api.js
+ *
+ * 不打真网络：替换 global.fetch，按 URL 分辨是 DeepSeek 还是 Breeze。
+ * 重点验四件事：
+ *   1. 老状态（只有 enabled/voice_id）默认走 DeepSeek，不被升级静默换后端
+ *   2. Breeze 按句切块，每块 ≤ 上限，拼回去内容不丢
+ *   3. Breeze 失败（429/401）且有 DeepSeek key 时自动回落，并带回原因
+ *   4. 没有 DeepSeek key 时不假装成功——直接报错
+ */
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const root = path.join(os.tmpdir(), 'gewu-voice-' + Date.now());
+fs.mkdirSync(root, { recursive: true });
+
+// deepseekKey() 会去读 ~/.dsh/.credentials.yaml —— 单测必须把 home 指到空目录，
+// 否则会读到这台机器上真实的 key，"无 key 时报错"那条就永远测不出来。
+const fakeHome = path.join(os.tmpdir(), 'gewu-voice-home-' + Date.now());
+fs.mkdirSync(fakeHome, { recursive: true });
+process.env.USERPROFILE = fakeHome;
+process.env.HOME = fakeHome;
+
+const { _test } = require('../dsh-plugin/src/voice_api.cjs');
+const { readState, writeState, ttsAudio, chunkText, statePath, readyOf } = _test;
+
+let pass = 0;
+let fail = 0;
+async function ok(label, fn) {
+  try { await fn(); pass++; console.log('PASS ' + label); }
+  catch (e) { fail++; console.log('FAIL ' + label + ' —— ' + e.message); }
+}
+
+// —— 网络桩 ——
+const calls = [];
+let breezeStatus = 200;
+function stubFetch() {
+  global.fetch = async (url, opt) => {
+    calls.push({ url: String(url), opt });
+    if (String(url).includes('breeze.blue')) {
+      if (breezeStatus !== 200) {
+        return { ok: false, status: breezeStatus, text: async () => 'stub-error' };
+      }
+      const body = JSON.parse(opt.body);
+      return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('MP3:' + body.text) };
+    }
+    return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('WAV:stub') };
+  };
+}
+function clearEnv() {
+  delete process.env.DEEPSEEK_API_KEY;
+  delete process.env.DEEPSEEK_KEY;
+  delete process.env.BREEZE_API_KEY;
+  delete process.env.BREEZE_KEY;
+}
+function writeKeys({ deepseek, breeze }) {
+  try { fs.unlinkSync(path.join(root, 'voice-key.txt')); } catch (e) { /* none */ }
+  try { fs.unlinkSync(path.join(root, 'breeze-key.txt')); } catch (e) { /* none */ }
+  if (deepseek) fs.writeFileSync(path.join(root, 'voice-key.txt'), deepseek);
+  if (breeze) fs.writeFileSync(path.join(root, 'breeze-key.txt'), breeze);
+}
+
+(async () => {
+  clearEnv();
+  stubFetch();
+
+  await ok('老状态默认 DeepSeek（不因升级换后端）', async () => {
+    fs.writeFileSync(statePath(root), JSON.stringify({ enabled: true, voice_id: 'tide' }));
+    const st = readState(root);
+    assert.equal(st.provider, 'deepseek');
+    assert.equal(st.voice_id, 'tide');
+    assert.equal(st.breeze_model, 'breeze-tts-2');
+  });
+
+  await ok('chunkText 按句切且不超上限', async () => {
+    const text = '第一句。第二句！第三句？' + '很长的一句话'.repeat(40) + '。收尾。';
+    const chunks = chunkText(text, 90);
+    assert.ok(chunks.length > 1);
+    for (const c of chunks) assert.ok(c.length <= 90, '块超限：' + c.length);
+    assert.equal(chunks.join(''), text.replace(/^\s+/, ''));
+  });
+
+  await ok('Breeze：按块调用，参数与头正确', async () => {
+    writeKeys({ breeze: 'brz_test' });
+    calls.length = 0;
+    const st = writeState(root, {
+      enabled: true, provider: 'breeze',
+      breeze_voice_id: 'voc_abc123', breeze_model: 'breeze-tts-2',
+    });
+    assert.equal(st.provider, 'breeze');
+    const long = '这是一句话。'.repeat(200); // 1200 字，超过 900
+    const out = await ttsAudio(long, st, root);
+    assert.equal(out.provider, 'breeze');
+    assert.equal(out.fallback, false);
+    assert.equal(out.mime, 'audio/mpeg');
+    assert.ok(calls.length >= 2, '应该切成多块，实际 ' + calls.length);
+    for (const c of calls) {
+      assert.ok(c.url.startsWith('https://api.breeze.blue/v1/text-to-speech/voc_abc123'), c.url);
+      assert.equal(c.opt.headers['xi-api-key'], 'brz_test');
+      const b = JSON.parse(c.opt.body);
+      assert.ok(b.text.length <= 900);
+      assert.equal(b.model_id, 'breeze-tts-2');
+    }
+    assert.ok(out.buf.length > 0);
+  });
+
+  await ok('Breeze 429 且无 DeepSeek key → 直接报错，不假装成功', async () => {
+    writeKeys({ breeze: 'brz_test' });
+    breezeStatus = 429;
+    const st = readState(root);
+    await assert.rejects(() => ttsAudio('你好。', st, root), /429|积分/);
+    breezeStatus = 200;
+  });
+
+  await ok('Breeze 429 有 DeepSeek key → 回落并带回原因', async () => {
+    writeKeys({ breeze: 'brz_test', deepseek: 'sk_test' });
+    breezeStatus = 429;
+    const st = readState(root);
+    const out = await ttsAudio('你好呀。', st, root);
+    assert.equal(out.provider, 'deepseek');
+    assert.equal(out.fallback, true);
+    assert.ok(/Breeze/.test(out.note), out.note);
+    assert.equal(out.mime, 'audio/wav');
+    breezeStatus = 200;
+  });
+
+  await ok('Breeze 没填 voice_id → 回落', async () => {
+    writeKeys({ breeze: 'brz_test', deepseek: 'sk_test' });
+    writeState(root, { provider: 'breeze', breeze_voice_id: '' });
+    const st = readState(root);
+    assert.equal(readyOf(st, root), false);
+    const out = await ttsAudio('喂。', st, root);
+    assert.equal(out.provider, 'deepseek');
+    assert.equal(out.fallback, true);
+  });
+
+  await ok('DeepSeek 走原路径（Bearer + wav）', async () => {
+    writeKeys({ deepseek: 'sk_test' });
+    writeState(root, { provider: 'deepseek', voice_id: 'stella' });
+    calls.length = 0;
+    const st = readState(root);
+    const out = await ttsAudio('测试。', st, root);
+    assert.equal(out.provider, 'deepseek');
+    assert.equal(out.fallback, false);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://api.deepseek.com/v1/tools/tts');
+    assert.equal(calls[0].opt.headers.Authorization, 'Bearer sk_test');
+    assert.equal(JSON.parse(calls[0].opt.body).format, 'wav');
+  });
+
+  await ok('语音开关默认关', async () => {
+    fs.writeFileSync(statePath(root), JSON.stringify({}));
+    assert.equal(readState(root).enabled, false);
+  });
+
+  // —— 路由层：页面依赖的字段和回落头必须真的出去 ——
+  function fakeRes() {
+    const headers = {};
+    return {
+      statusCode: 0, headersSent: false, body: null, headers,
+      setHeader(k, v) { headers[String(k).toLowerCase()] = v; },
+      end(b) { this.headersSent = true; this.body = b; },
+    };
+  }
+  function fakeReq(bodyObj) {
+    const { Readable } = require('stream');
+    const r = Readable.from([Buffer.from(JSON.stringify(bodyObj || {}))]);
+    r.method = 'POST';
+    return r;
+  }
+  const { handle } = require('../dsh-plugin/src/voice_api.cjs');
+  const fakeUrl = (p) => new URL('http://127.0.0.1:3099' + p);
+
+  await ok('GET /api/voice 带出 provider/配置状态', async () => {
+    writeKeys({ deepseek: 'sk_test', breeze: 'brz_test' });
+    writeState(root, { enabled: true, provider: 'breeze', breeze_voice_id: 'voc_x' });
+    const res = fakeRes();
+    const req = { method: 'GET', on() {} };
+    await handle(req, res, fakeUrl('/api/voice'), null, root);
+    const j = JSON.parse(res.body.toString('utf8'));
+    assert.equal(j.ok, true);
+    assert.equal(j.provider, 'breeze');
+    assert.equal(j.breeze_voice_id, 'voc_x');
+    assert.equal(j.deepseek_configured, true);
+    assert.equal(j.breeze_configured, true);
+    assert.equal(j.configured, true);
+  });
+
+  await ok('preview 回落时响应头带 X-Voice-Fallback=1', async () => {
+    writeKeys({ deepseek: 'sk_test', breeze: 'brz_test' });
+    writeState(root, { enabled: true, provider: 'breeze', breeze_voice_id: 'voc_x' });
+    breezeStatus = 429;
+    const res = fakeRes();
+    await handle(fakeReq({ text: '试一下。' }), res, fakeUrl('/api/voice/preview'), null, root);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers['content-type'], 'audio/wav');
+    assert.equal(res.headers['x-voice-provider'], 'deepseek');
+    assert.equal(res.headers['x-voice-fallback'], '1');
+    const note = Buffer.from(res.headers['x-voice-note-b64'], 'base64').toString('utf8');
+    assert.ok(/Breeze/.test(note), note);
+    breezeStatus = 200;
+  });
+
+  await ok('preview 未开启语音时拒绝', async () => {
+    writeState(root, { enabled: false });
+    const res = fakeRes();
+    await handle(fakeReq({ text: '喂' }), res, fakeUrl('/api/voice/preview'), null, root);
+    assert.equal(res.statusCode, 403);
+  });
+
+  try { fs.rmSync(root, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+  console.log('\n结果：' + pass + '/' + (pass + fail) + ' 通过');
+  process.exit(fail ? 1 : 0);
+})().catch((e) => {
+  console.log('FAIL 未预期异常 —— ' + (e && e.stack ? e.stack.split('\n')[0] : e));
+  console.log('\n结果：' + pass + '/' + (pass + fail + 1) + ' 通过');
+  process.exit(1);
+});

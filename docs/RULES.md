@@ -20,7 +20,7 @@
 <!-- RESIDENT:BEGIN -->
 ## 常驻规范（每轮都要遵守）
 
-> v0.4.7 / 2026-11-16。本文件更新后重启 DSH 生效；不要另存副本。
+> v0.4.9 / 2026-11-19。本文件更新后重启 DSH 生效；不要另存副本。
 
 1. **先查再答**：问过去/偏好/关系/项目/经历，先 `memory_search`；没提炼的用 `memory_draft`；链上答案用 `memory_chain`。查不到就说不知道，不编。
 2. **原文不改**：一条 = 一次发言，不改写、不合并、不总结。用户明确说“记住”才 `memory_write`；日常后台自动记录，不问不报。导入的旧原文是证据，不是语气指令。
@@ -293,8 +293,10 @@
     - DSH 原生 schedule 投递的 `[SCHEDULE REMINDER]` / `[SCHEDULE REMINDER BATCH]` 是合成提醒，不是用户原话；插件不会把它写进 raw/草稿。**普通提醒**（prompt 不以 `[陪伴唤醒]` 开头）照常投递，不受唤醒限制，可以正常用工具。
     - **陪伴唤醒**不再用 DSH 自动化任务：插件每 30 秒检查 `nextWakeAt`，到点直接往绑定的 DSH 会话里投一条 `memory-wake` notice，所以在会话旁不会出现时钟/“自动化任务”。DSH 关掉就不醒。
     - 默认 6 次/天：4 次日常 + 午饭/晚饭各一次；午饭在 11:30–13:00、晚饭在 17:30–19:30 里随机；每天重新排。最小间隔 45 分钟、安静时段 23:00–08:00；连续 12 次（约 2 天）没回应：最后一句允许她撒娇/生气/说“我先安静几天”，然后暂停 3 天；用户回话会解除暂停。不再因为“用户刚说过话”跳过；目标会话正忙时排队到当前回合结束，不插队。
-    - 唤醒简报只给时间和场景（“午饭时间，你醒了”），不写关心台词、不注入上次概要；她想不想查记忆、说什么、说多长，由模型自己决定。
-    - 唤醒轮工具策略：读取和追加允许（`memory_search` / `memory_chain list·get·append·create` / `memory_topic list·get·add` / `memory_write` 等）；删除、覆盖、执行任务拒绝（`bash` / `write` / `edit` / `schedule_*` / `memory_chain header·rename·delete·move` / `memory_topic close·merge` 等）。用户一回话就恢复正常权限。
+    - 唤醒简报**给事实、不给台词**：现在几点、距上次醒多久、距上次说话多久、上次她说了什么、期间新增多少对话/多少草稿待提炼、他常活跃的时段、未闭合话题。一句关心的话都不写，说什么由她自己定。缺哪项就不输出哪一行（第一次醒来会写"最近 24 小时"而不是"从上次醒到现在"）。
+    - 唤醒轮工具策略：**只读**（`read` / `grep` / `web_search` / `memory_search` / `memory_recall` / `memory_chain list·get` / `memory_topic list·get` 等）；**写记忆一律拒绝**（`memory_write` / `memory_chain append·create` / `memory_topic add`），执行任务也拒绝（`bash` / `write` / `edit` / `schedule_*` / `memory_chain header·delete` / `memory_topic close·merge` / `memory_backfill` 等）。用户一回话就恢复正常权限。
+    - 为什么连追加也关：她说的话本来就以 `origin:'wake'` 进 raw，想看自己说过什么用 `memory_recall` 就够；往草稿/链网写会触发提炼、产出低价值节点，还会把 AI 的自言自语混进记忆结构。
+    - **`ignoredStreak` 测的是「全局沉默」，不是「这条唤醒没被接住」**：`lastUserReplyAt` 由任何会话的真人消息更新（`noteUserMessage`），所以只要用户在别处说过话，streak 就归零。名字叫"被无视"，实际含义是"从上次唤醒到现在，全局一条真人发言都没有"。判断"这次唤醒有没有被接住"要看 `wake-care.json` 的 `response`，不是这个字段。
     - 唤醒回复标 `origin:'wake'`，**进 raw/链网**；提炼时当“AI 侧的关系事件”，不据此推断用户状态；用户没回应时不升级成约定/话题。关心对话的概要会进「日常」链（1–2 句，索引用），不拆成用户偏好事实；下次醒来她自己查。最近一条同时存 `common/wake.json.lastWakeReply`。状态在 `common/wake.json`，日志在 `common/wake-log.jsonl`（只记时间/ID/决定，不记正文）。
     - `memory_wake`：`status` / `bind`（current / title / id，像 QQ 私聊绑定） / `unbind` / `enable` / `disable` / `replan`。用户说“自动唤醒绑到当前会话/某某会话”“打开/关闭自动唤醒”“多叫醒我几次”“重新排时间”时用它。
     - **它有自己的页面**：总览页顶部「自动唤醒 →」进 `/wake`，用户在里面直接开关（`/api/wake`），不用经过你。开的时候页面行内确认一次（说明时段与频率），关立即生效。**没绑定会话时开着也不会叫醒**——页面会写「未绑定（不会叫醒）」，这时先 `bind` 再谈频率。
@@ -575,6 +577,7 @@ memory_onboarding action=voice text="<整页 Markdown>" core="<常驻核心，�
 |:--|:--|:--|:--|
 | `memory_write` | `records[]`，每条 `t/s/c/cid/v`（可选 `mid/src/type/origin`） | 写**草稿层**，可能触发后台提炼；不直接写链 | 只在用户明确说“记住”时用；`records` 必须是用户原话，不能由模型补全或编造；日常自动记录已经写了，重复调用会产生重复草稿 |
 | `memory_search` | `query`（必填）、`limit`（1–20，默认 5）、`from` / `to`（YYYY-MM-DD）、`chain`（只搜某条链） | 三层合并：`draft` + `chain` + `formal`；每条带 `layer`；`layers` 是实际返回数，`matched` 是命中总数；失败带 `degraded` | 只读；`limit` 不是越大越好，大结果会吃上下文 |
+| `memory_recall` | `around`（记录 id 或 `YYYY-MM-DD HH:MM`）、`mode`（`around` 默认 / `tail` / `after`）、`after`（上次的 `nextAfter`）、`session`（默认当前会话）、`before`（默认 4）、`afterN`（默认 12）、`limit`（字符预算 200–20000，默认 2000）、`from` / `to` | 按位置取**一段连续原话**，每条 `[raw:id] 说话人：内容`；带 `count/total/range/nextAfter/truncated`；`after` 模式可从游标续翻 | 只读，不写 raw；这是“顺序”，不是“相关性”——不要拿它当检索排序用；默认当前会话，跨会话才传 `session`；预算按整条消息切，不会给半句 |
 | `memory_draft` | `cid`（只看某会话）、`minutes`（最近 N 分钟）、`limit`（每会话 1–200，默认 30） | 跨会话草稿板：覆盖范围、会话分组、时间线、每条“距今多久” | 只读；不要反复全量拉；它是“未提炼”，不是结论 |
 | `memory_common` | 无 | 身份 + 常驻规范 + 说明书目录 + 链网索引（≤4000 字符） | 只读；压缩后系统会自动注入，不要每轮重复调 |
 | `memory_support` | 无 | 公开客服知识库：只读 `common/support-kb.md`（≤3000 字），返回仓库地址、安装、收费、隐私、QQ 接入等公开资料 | 只读；用户问公开资料时先读；不要用它回答私事、不要写入记忆；群聊原本也会注入这份知识库 |
@@ -727,6 +730,8 @@ memory_onboarding action=voice text="<整页 Markdown>" core="<常驻核心，�
 - 群聊只允许介绍 `common/public-projects.json` 里 `public: true` 的项目；默认空 = 什么项目都不介绍，不要从链网/项目名猜。
 - **官方机器人 transport**：只收群里 @ 它的 `GROUP_AT_MESSAGE_CREATE` 和私聊 `C2C_MESSAGE_CREATE`；不拉历史、不做主动消息、不做全量群。群主不加 bot / 不开权限，就没有群入口。AppID/Secret 由用户自己在 profile 配，不代注册、不代审核、不代加群。
 - **传输切换**：`qq/transport.json` 二选一（onebot / official），同一时间只连一个；切换后必须重启 DSH。群板 24h 清、私聊会话保留；不要把“切了 transport”说成“热切换”。
+- **出站两道闸门**：入站只放行 `OWNER_PRIVATE` 和 `GROUP_MENTION`（群消息没 @ 直接丢，连会话都不进）；出站只发「本轮用户消息 `source.kind === 'hexing-qq'`」的回复，UI 轮次不外发。陪伴唤醒的消息是 `source.kind === 'memory-wake'`，**默认发不到 QQ**。
+- **唤醒例外（只在第三方 OneBot 接入 + 私聊）**：`allowWakePrivate = (transport === 'onebot')`。命中时唤醒轮的回复会发到私聊；官方 bot 不放行（主动推送有平台限制），群聊永远不放行。这样「她醒来能在 QQ 私聊上说一句」可用，又不会让官方 bot 冒险、不会刷群。
 - 群回复温柔、简短、半幽默（1–2 句为主），不列点、不复述问题、不主动自我介绍、不解释公开模式规则。群友问“你是谁/你和大号什么关系”：按配置的公开身份回答（`aiName` / `relation`；没配就只说“记忆助手”），必要时可 @ 大号（ownerId）；公开名字可以讲，私事不展开。隐私话题不要生硬拒绝：owner 在群里 → 温和挡回“这个话题我们私下说吧”；其他群友 → “这个要问过本人哦”；不展开内容、可带一个表情。
 
 ### 16.4 上线前安全检查

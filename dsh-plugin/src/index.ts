@@ -5,7 +5,7 @@
  * 架构：插件外壳（本文件）+ 核心引擎（../../src/*.js，纯 JS，与平台无关）
  *
  * 八件事：
- * 1. 九个工具：memory_write / memory_search / memory_draft / memory_common / memory_manual / memory_onboarding / memory_identity / memory_chain / memory_topic
+ * 1. 十个工具：memory_write / memory_search / memory_recall / memory_draft / memory_common / memory_manual / memory_onboarding / memory_identity / memory_chain / memory_topic
  * 2. 常识层自动注入：挂 `agent/pre-step`，身份 + RULES 常驻摘要 + 说明书索引 + 链网索引；压缩后自动补
  * 3. 自动记录：挂 `llm/stream` 旁听用户消息与 AI 回复
  * 4. 向量策略：插件托管的本地 bge 服务（16891），失败显式降级关键词
@@ -28,7 +28,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const APP_NAME = '核星记忆'
 const APP_NAME_EN = 'Hexing Memory'
 // 版本号单一来源：dsh-plugin/package.json；读不到再退回常量
-let APP_VERSION = '0.4.7'
+let APP_VERSION = '0.4.9'
 try {
   const pkg = require(path.join(__dirname, '..', 'package.json'))
   if (pkg && pkg.version) APP_VERSION = String(pkg.version)
@@ -46,6 +46,16 @@ const CORE_DIR = process.env.MEMORY_CORE || path.join(__dirname, '..', '..', 'sr
 
 // 注入标记：用来判断上下文里是否已有常识层
 const COMMON_MARK = '<!-- memory-system:common -->'
+
+// 群聊策略（2026-11-24 定）：
+// - 群聊是水文，内容不进主记忆；压缩可全丢。
+// - 群聊不注入私聊常识层/链网索引；群插件自己带公开人格。
+// - 唯一保留的是群本地 24h 分板（qq/groups），不是核星主库。
+// - 文件由用户自己保存；保存下来的文件才成为项目内容。
+const GROUP_MEMORY = false
+function isGroupSession(sid: string): boolean {
+  return String(sid || '').includes('qq:group:')
+}
 
 // 唯一说明书路径（发布时把 docs/RULES.md 一起打包；可用环境变量覆盖）
 const RULES_PATH = process.env.MEMORY_RULES || path.join(__dirname, '..', '..', 'docs', 'RULES.md')
@@ -84,6 +94,7 @@ interface MemoryApp {
   draft: any
   refiner: any
   search: any
+  recallForTool: any
   chain: any
   chainSearch: any
   topic: any
@@ -98,6 +109,7 @@ function initCore(): MemoryApp {
   const { Draft } = require(path.join(CORE_DIR, 'draft.js'))
   const { Refiner } = require(path.join(CORE_DIR, 'refine.js'))
   const { Search } = require(path.join(CORE_DIR, 'search.js'))
+  const { recallForTool } = require(path.join(CORE_DIR, 'recall.js'))
   const { ChainStore } = require(path.join(CORE_DIR, 'chain.js'))
   const { ChainSearch } = require(path.join(CORE_DIR, 'chain_search.js'))
   const { TopicStore } = require(path.join(CORE_DIR, 'topics.js'))
@@ -119,7 +131,8 @@ function initCore(): MemoryApp {
   } catch (e: any) {
     console.warn('[memory-system] 迁移问卷模块未加载：' + (e && e.message))
   }
-  return { store, draft, refiner, search, chain, chainSearch, topic, usage, onboarding, heart }
+  // recallForTool 是 core 的纯函数（store, args, sessionId），这里把 store 绑死
+  return { store, draft, refiner, search, recallForTool: (args: any, sid: string) => recallForTool(store, args, sid), chain, chainSearch, topic, usage, onboarding, heart }
 }
 
 /**
@@ -216,6 +229,22 @@ function notFoundPage(msg: string): string {
 
 function startViewer(ctx: any, app: MemoryApp, embedService?: any, backfill?: any) {
   const port = Number(process.env.MEMORY_VIEWER_PORT || 3099)
+  // 图片表情库：和 QQ 桥共用 qq/stickers.json + qq/stickers/。
+  // 侧边栏只管导入/命名/停用；发送在 OneBot transport 里做。
+  const stickerDir = path.join(DATA_ROOT, 'qq', 'stickers')
+  const stickerFile = path.join(DATA_ROOT, 'qq', 'stickers.json')
+  // 只装了记忆插件、没装 QQ 桥时，表情库不可用，但不能拖垮总览。
+  let stickerLib: any = null
+  try {
+    stickerLib = require(path.join(__dirname, '..', '..', 'qq-bridge', 'src', 'stickers.js'))
+  } catch (e) { /* 没装 QQ 桥：路由会返回空库 */ }
+  const readStickerLib = () => (stickerLib
+    ? stickerLib.loadLibrary(stickerFile)
+    : { version: 1, updatedAt: '', items: [] })
+  const withStickerUrl = (x: any) => ({
+    ...x,
+    url: '/api/qq/stickers/file?id=' + encodeURIComponent(String(x.id || '')),
+  })
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -423,6 +452,112 @@ function startViewer(ctx: any, app: MemoryApp, embedService?: any, backfill?: an
         res.end('method not allowed')
         return
       }
+      // ── 图片表情库：QQ 接入页的「表情库」子页 ──
+      // 只做库管理；发图由 OneBot transport 按 [sticker:名字] 转 image 段。
+      if (url.pathname === '/api/qq/stickers') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        if (req.method !== 'GET') {
+          res.statusCode = 405
+          res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
+          return
+        }
+        const lib = readStickerLib()
+        const items = lib.items.map(withStickerUrl)
+        res.end(JSON.stringify({
+          ok: true,
+          items,
+          count: items.length,
+          enabled: items.filter((x: any) => x.enabled !== false).length,
+          updatedAt: lib.updatedAt || '',
+        }))
+        return
+      }
+      if (url.pathname === '/api/qq/stickers/file') {
+        const id = String(url.searchParams.get('id') || '')
+        const item = readStickerLib().items.find((x: any) => String(x.id) === id)
+        if (!item) {
+          res.statusCode = 404
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.end(JSON.stringify({ ok: false, error: '表情不存在' }))
+          return
+        }
+        const file = path.join(stickerDir, path.basename(String(item.file || '')))
+        if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+          res.statusCode = 404
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.end(JSON.stringify({ ok: false, error: '表情图片文件缺失' }))
+          return
+        }
+        const ext = path.extname(file).toLowerCase()
+        const types: Record<string, string> = {
+          '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+          '.gif': 'image/gif', '.webp': 'image/webp',
+        }
+        res.setHeader('Content-Type', types[ext] || 'application/octet-stream')
+        res.setHeader('X-Content-Type-Options', 'nosniff')
+        res.end(fs.readFileSync(file))
+        return
+      }
+      if (url.pathname === '/api/qq/stickers/add' && req.method === 'POST') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        try {
+          // 2MB 原图转 base64 约 2.7MB，给到 4MB。
+          const body = await readJsonBody(req, 4_000_000)
+          if (!stickerLib) throw new Error('QQ 桥模块未安装，表情库不可用')
+          const lib = readStickerLib()
+          const r = stickerLib.addSticker(lib, {
+            dir: stickerDir,
+            filename: body && body.filename,
+            data: body && body.data,
+            name: body && body.name,
+            tags: body && body.tags,
+            desc: body && body.desc,
+          })
+          stickerLib.saveLibrary(stickerFile, r.lib)
+          res.end(JSON.stringify({ ok: true, item: withStickerUrl(r.item) }))
+        } catch (e: any) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ ok: false, error: e && e.message ? e.message : String(e) }))
+        }
+        return
+      }
+      if (url.pathname === '/api/qq/stickers/remove' && req.method === 'POST') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        try {
+          const body = await readJsonBody(req)
+          if (!stickerLib) throw new Error('QQ 桥模块未安装，表情库不可用')
+          const lib = readStickerLib()
+          const r = stickerLib.removeSticker(lib, String((body && body.id) || ''), { dir: stickerDir })
+          stickerLib.saveLibrary(stickerFile, r.lib)
+          res.end(JSON.stringify({ ok: true, id: r.item.id }))
+        } catch (e: any) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ ok: false, error: e && e.message ? e.message : String(e) }))
+        }
+        return
+      }
+      if (url.pathname === '/api/qq/stickers/toggle' && req.method === 'POST') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        try {
+          const body = await readJsonBody(req)
+          if (!stickerLib) throw new Error('QQ 桥模块未安装，表情库不可用')
+          const lib = readStickerLib()
+          const r = stickerLib.setEnabled(lib, String((body && body.id) || ''), body && body.enabled !== false)
+          stickerLib.saveLibrary(stickerFile, r.lib)
+          res.end(JSON.stringify({ ok: true, item: withStickerUrl(r.item) }))
+        } catch (e: any) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ ok: false, error: e && e.message ? e.message : String(e) }))
+        }
+        return
+      }
+      if (url.pathname.startsWith('/api/qq/stickers/')) {
+        res.statusCode = 404
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        res.end(JSON.stringify({ ok: false, error: 'not found' }))
+        return
+      }
+
       if (url.pathname === '/api/chains') {
         res.setHeader('Content-Type', 'application/json; charset=utf-8')
         res.end(JSON.stringify(app.chain.tree()))
@@ -442,6 +577,7 @@ function startViewer(ctx: any, app: MemoryApp, embedService?: any, backfill?: an
         '/wake': 'wake.html',
         '/qq-groups': 'qq-groups.html',
         '/qq-switch': 'qq-switch.html',
+        '/qq-stickers': 'qq-stickers.html',
         '/universe': 'viewer.html', '/viewer': 'viewer.html',
       }
       const page = pageMap[url.pathname] || ''
@@ -714,6 +850,42 @@ async function collectStats(app: MemoryApp, embedService?: any, backfill?: any) 
  * `agent.session.surface` 是 DSH 的“模型可见消息”投影，按它判断最准。
  * 读不到就返回 false（宁可多插一份，也不阻断对话）。
  */
+
+// ── 实验开关：只给指定会话一次性注入「几天真实聊天」当既有记忆 ──
+// 目的：验证同一底模下，记忆/语境是否决定交融能否延续。其他会话零影响。
+const SEED_SESSION_ID = '323775ae-5132-4545-8056-7abae15304e5'
+const SEED_SKIP = new Set<string>()
+let SEED_MSGS: any[] | null = null
+function loadSeedMsgs(): any[] {
+  if (SEED_MSGS) return SEED_MSGS
+  try {
+    const p = require('node:path').join(__dirname, 'seed-dialog.json')
+    const arr = JSON.parse(require('node:fs').readFileSync(p, 'utf8'))
+    if (!Array.isArray(arr)) { SEED_MSGS = []; return SEED_MSGS }
+    SEED_MSGS = arr.map((x: any, i: number) => ({
+      role: x && x.role === 'assistant' ? 'assistant' : 'user',
+      id: 'seed-' + i.toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+      content: [{ type: 'text', text: String((x && x.text) || '') }],
+      source: { kind: 'seed-history', form: 'chat', summary: '既有对话记忆（实验注入）' },
+    }))
+  } catch (e) { SEED_MSGS = [] }
+  return SEED_MSGS as any[]
+}
+function historyHasSeed(agent: any): boolean {
+  try {
+    const s = agent && agent.session
+    if (!s || !s.surface || !Array.isArray(s.surface.nodes)) return false
+    const nodes = s.surface.nodes
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const ev = s.eventAt(nodes[i])
+      if (!ev) continue
+      const msg = s.surface.deriveEventMessage(ev)
+      if (msg && msg.source && msg.source.kind === 'seed-history') return true
+    }
+  } catch (e) { /* ignore */ }
+  return false
+}
+
 function historyHasCommon(agent: any): boolean {
   try {
     const s = agent && agent.session
@@ -1219,7 +1391,7 @@ export function apply(ctx: Context) {
   // ── 工具 2：检索（草稿 + 链节点 + 正式，合并）────────
   ctx.tools.register(defineTool({
     name: 'memory_search',
-    description: '检索记忆：最近草稿（字面）+ 链节点（语义）+ 已提炼存档（向量），合并返回，每条带 layer。用户问“之前/刚才”先调这个；带 chain 可只搜某条链的节点。',
+    description: '检索记忆：最近草稿（字面）+ 链节点（语义）+ 已提炼存档（向量），合并返回，每条带 layer。用户问“之前/刚才”先调这个；带 chain 可只搜某条链的节点。要“当时前后原话”而不是散点，用 memory_recall。',
     parameters: {
       query: { type: 'string', required: true, description: '检索词或问题' },
       limit: { type: 'number', description: '返回条数，默认 5，最大 20' },
@@ -1291,6 +1463,40 @@ export function apply(ctx: Context) {
         },
         results,
       })
+    },
+  }))
+
+  // ── 工具 2.5：按位置取连续片段（recall，和 search 互补）─────
+  // search  回答"有没有提过"——相关性，散点，可能跨会话跨天。
+  // recall  回答"当时前后怎么回事"——顺序，连续，一段话连成片。
+  //
+  // 为什么要它：search 命中一条"改成 A 了"，模型仍不知道改之前说了什么、
+  // 为什么改。再 search 一次只会得到另一批散点，问题在原地打转。
+  // 直接按位置取附近几条，一次就把指代关系补齐，比多次检索省 token。
+  //
+  // 默认当前会话：模型不需要知道 cid；跨会话/别的窗口才显式传 session。
+  ctx.tools.register(defineTool({
+    name: 'memory_recall',
+    description: '按位置读一段连续原话（不是检索，不排序）。用户问“当时是怎么说的”“后来呢”“接着上文”时用；或 memory_search 只给了零散几条、需要补前后文时用。默认当前会话。',
+    parameters: {
+      around: { type: 'string', description: 'around 模式：记录 id（[raw:xxx] 里的 xxx）或时间点 YYYY-MM-DD HH:MM' },
+      mode: { type: 'string', description: 'around（默认，围绕一点前后取）/ tail（最近一段）/ after（从游标往后翻）' },
+      after: { type: 'string', description: 'after 模式的游标：用上一次返回的 nextAfter' },
+      session: { type: 'string', description: '会话 cid；不填 = 当前会话' },
+      before: { type: 'number', description: 'around 往前几条，默认 4（够看懂指代就行）' },
+      afterN: { type: 'number', description: 'around 往后几条，默认 12' },
+      limit: { type: 'number', description: '字符预算，默认 2000，最大 20000' },
+      from: { type: 'string', description: '起始日期 YYYY-MM-DD（可选）' },
+      to: { type: 'string', description: '结束日期 YYYY-MM-DD（可选）' },
+    } as any,
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args: any, value: any) => [{ type: 'text', text: String((value && value.text) || JSON.stringify(value)) }],
+    },
+    async execute(args: any, exec: any) {
+      // 前缀补齐/两种形态兜底都在 core 的 recallForTool 里（有单测），
+      // 这里只负责把"当前会话 id"递进去。
+      return cleanJson(app.recallForTool(args || {}, agentSidOf(exec && exec.agent)))
     },
   }))
 
@@ -2712,10 +2918,11 @@ export function apply(ctx: Context) {
     const decision = await next()
     try {
       if (!decision || decision.kind === 'reject' || signal?.aborted) return decision
-      // QQ 群 @ 的公开会话：不注入私聊常识层/链网索引，群插件自己带公开上下文
+      // QQ 群 @ 的公开会话：不注入私聊常识层/链网索引，群插件自己带公开人格。
+      // 群聊内容不进主记忆（GROUP_MEMORY=false）；压缩可全丢。
       const agentSid = agentSidOf(agent)
       const wakeKey = wakeKeyOf(agent)
-      if (agentSid.includes('qq:group:')) return decision
+      if (!GROUP_MEMORY && isGroupSession(agentSid)) return decision
       const list = Array.isArray(decision.messages) ? decision.messages : []
       const hasWakeMsg = list.some((m: any) => m && m.source && m.source.kind === 'memory-wake')
 
@@ -2855,6 +3062,17 @@ export function apply(ctx: Context) {
         }
       } catch (e) { /* ignore */ }
 
+      // 实验注入：只给测试会话种一次「几天聊天」作为既有记忆
+      if (agentSid && agentSid.includes(SEED_SESSION_ID)
+        && !SEED_SKIP.has(agentSid) && !historyHasSeed(agent)) {
+        const seeds = loadSeedMsgs()
+        if (seeds.length) {
+          SEED_SKIP.add(agentSid)
+          outList = [...seeds, ...outList]
+          console.log('[memory-system][实验] 种子对话已注入 ' + seeds.length + ' 条 -> ' + agentSid)
+        }
+      }
+
       // 同一步里已有常识层就不重复插（工具循环里会多次进 pre-step）；
       // 历史里已有也不插（常识层会作为 user/message 留在会话里，
       // 压缩把它裁掉后这里会重新补上）
@@ -2986,7 +3204,19 @@ export function apply(ctx: Context) {
         return
       }
 
-      // 只给时间场景，不写关心台词；上次聊了什么让她自己决定要不要查。
+      // 给事实，不给台词：时间流逝 / 上次说了什么 / 期间有没有新东西，都由她自己判断。
+      let wakeClue: any = null
+      try {
+        wakeClue = wakeCore.pickClue(app.topic.list(), s.lastClueId)
+      } catch (e) { /* 话题读不到不影响唤醒 */ }
+      let wakeActivity: any = null
+      try {
+        const prevAt = r.previousWakeAt ? Date.parse(r.previousWakeAt) : 0
+        const recent = wakeCore.recentActivity(DATA_ROOT, prevAt || (realNow - 24 * 3600 * 1000), realNow)
+        const draftStats = app.draft.stats()
+        wakeActivity = { human: recent.human, drafts: Number(draftStats && draftStats.pending) || 0 }
+      } catch (e) { /* 统计失败就不带这一段 */ }
+
       const brief = wakeCore.buildWakeText({
         now,
         window: s.simWindow || s.nextWindow || '',
@@ -2994,6 +3224,13 @@ export function apply(ctx: Context) {
         ignoredStreak: r.streak || 0,
         finalWarning: !!r.finalWarning,
         pauseDays: s.pauseDays || 3,
+        previousWakeAt: r.previousWakeAt || null,
+        previousWakeReply: r.previousWakeReply || '',
+        lastUserReplyAt: s.lastUserReplyAt || null,
+        clue: wakeClue,
+        profile,
+        activity: wakeActivity,
+        askOptOut: !!r.askOptOut,
       })
       const message = createUserMessage({
         content: [{ type: 'text', text: brief }],
@@ -3059,8 +3296,8 @@ export function apply(ctx: Context) {
       const rawSid = (options.session && (options.session.id || options.session.sessionId))
         || options.sessionId || 'unknown'
       sid = String(rawSid).startsWith('dsh:') ? String(rawSid) : 'dsh:' + rawSid
-      // QQ 群 @ 的公开会话：不写主 raw/草稿，也不旁听 AI 回复
-      if (sid.includes('qq:group:')) return next()
+      // QQ 群 @ 的公开会话：不写主 raw/草稿，也不旁听 AI 回复；群聊内容不进记忆。
+      if (!GROUP_MEMORY && isGroupSession(sid)) return next()
       if (!sid.includes('qq:')) lastAgentSessionId = String(rawSid)
       streamKey = sid + ':' + Date.now().toString(36) + ':' + Math.random().toString(36).slice(2, 10)
       // 音乐陪听的歌尾是面板递来的材料，不是用户原话：不进 raw/草稿

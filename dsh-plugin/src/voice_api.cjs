@@ -1,8 +1,15 @@
 /**
- * voice_api.js — 鱼的声音的 API（CommonJS）。
+ * voice_api.cjs — 鱼的声音的 API（CommonJS）。
  *
  * 关键：主插件只在 /api/voice 请求到来时才 require 这个文件。
  * 这里就算写坏了/依赖挂了，也只影响语音页，主插件和记忆总览/QQ 不会挂。
+ *
+ * 两家后端：
+ *   deepseek（默认）  https://api.deepseek.com/v1/tools/tts         Bearer
+ *   breeze            https://api.breeze.blue/v1/text-to-speech     xi-api-key
+ *
+ * 为什么默认还是 DeepSeek：换后端不该是升级的副作用。要用 Breeze 得自己选，
+ * 且 Breeze 的 voice_id 得用户自己去工作台挑一个填进来（没有内置音色表）。
  */
 'use strict'
 
@@ -10,8 +17,13 @@ const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 
-const VOICE_IDS = ['stella', 'tide']
-const TTS_API = 'https://api.deepseek.com/v1/tools/tts'
+const DEEPSEEK_VOICES = ['stella', 'tide']
+const DEEPSEEK_TTS = 'https://api.deepseek.com/v1/tools/tts'
+
+const BREEZE_API = 'https://api.breeze.blue/v1'
+// 官方单次上限 1000 字符（申请过的账号 2000）。取 900 留余量，超了按句子切
+const BREEZE_CHUNK = 900
+const BREEZE_DEFAULT_MODEL = 'breeze-tts-2'
 
 function dataRoot(passed) {
   return passed || process.env.MEMORY_ROOT
@@ -20,6 +32,10 @@ function dataRoot(passed) {
 
 function statePath(root) {
   return path.join(root, 'voice.json')
+}
+
+function readKeyFile(root, name) {
+  try { return fs.readFileSync(path.join(root, name), 'utf8').trim() } catch (e) { return '' }
 }
 
 function deepseekKey(root) {
@@ -32,25 +48,46 @@ function deepseekKey(root) {
     if (m) key = m[1].replace(/^["']|["']$/g, '').trim()
   } catch (e) { /* no credentials */ }
   if (key) return key
-  try { return fs.readFileSync(path.join(root, 'voice-key.txt'), 'utf8').trim() } catch (e) { return '' }
+  return readKeyFile(root, 'voice-key.txt')
+}
+
+function breezeKey(root) {
+  let key = String(process.env.BREEZE_API_KEY || process.env.BREEZE_KEY || '').trim()
+  if (key) return key
+  return readKeyFile(root, 'breeze-key.txt')
+}
+
+function normalizeProvider(p) {
+  return p === 'breeze' ? 'breeze' : 'deepseek'
 }
 
 function readState(root) {
-  try {
-    const v = JSON.parse(fs.readFileSync(statePath(root), 'utf8'))
-    return {
-      enabled: !!v.enabled,
-      voice_id: VOICE_IDS.includes(v.voice_id) ? v.voice_id : 'stella',
-    }
-  } catch (e) {
-    return { enabled: false, voice_id: 'stella' }
+  let v = {}
+  try { v = JSON.parse(fs.readFileSync(statePath(root), 'utf8')) || {} } catch (e) { /* 没配过 */ }
+  return {
+    enabled: !!v.enabled,
+    // 老状态只有 enabled/voice_id，没有 provider —— 默认继续用 DeepSeek
+    provider: normalizeProvider(v.provider),
+    voice_id: DEEPSEEK_VOICES.includes(v.voice_id) ? v.voice_id : 'stella',
+    breeze_voice_id: typeof v.breeze_voice_id === 'string' ? v.breeze_voice_id.trim().slice(0, 80) : '',
+    breeze_model: (typeof v.breeze_model === 'string' && v.breeze_model.trim())
+      ? v.breeze_model.trim().slice(0, 60) : BREEZE_DEFAULT_MODEL,
+    breeze_instructions: typeof v.breeze_instructions === 'string' ? v.breeze_instructions.trim().slice(0, 300) : '',
   }
 }
 
 function writeState(root, patch) {
   const cur = readState(root)
   if (patch && typeof patch.enabled === 'boolean') cur.enabled = patch.enabled
-  if (patch && VOICE_IDS.includes(patch.voice_id)) cur.voice_id = patch.voice_id
+  if (patch && (patch.provider === 'breeze' || patch.provider === 'deepseek')) cur.provider = patch.provider
+  if (patch && DEEPSEEK_VOICES.includes(patch.voice_id)) cur.voice_id = patch.voice_id
+  if (patch && typeof patch.breeze_voice_id === 'string') cur.breeze_voice_id = patch.breeze_voice_id.trim().slice(0, 80)
+  if (patch && typeof patch.breeze_model === 'string') {
+    cur.breeze_model = patch.breeze_model.trim().slice(0, 60) || BREEZE_DEFAULT_MODEL
+  }
+  if (patch && typeof patch.breeze_instructions === 'string') {
+    cur.breeze_instructions = patch.breeze_instructions.trim().slice(0, 300)
+  }
   cur.updatedAt = new Date().toISOString()
   try {
     fs.mkdirSync(root, { recursive: true })
@@ -75,11 +112,41 @@ function heartEntries(app, day) {
   }
 }
 
-async function ttsWav(text, voice, root) {
+/**
+ * 按句末标点切成 ≤max 的块。
+ * Breeze 单次上限 1000 字符，硬截会把一句话劈成两半，所以优先在标点处断。
+ */
+function chunkText(text, max) {
+  const s = String(text || '').replace(/^\s+/, '')
+  if (!s.trim()) return []
+  const parts = s.match(/[^。！？!?；;\n]+[。！？!?；;\n]?/g) || [s]
+  const out = []
+  let buf = ''
+  for (const raw of parts) {
+    const p = raw.replace(/^\s+/, '')
+    if (!p.trim()) continue
+    if (p.length > max) {
+      // 单句就超上限（没标点的长段落）：只能硬切
+      if (buf) { out.push(buf); buf = '' }
+      for (let i = 0; i < p.length; i += max) out.push(p.slice(i, i + max))
+      continue
+    }
+    if ((buf + p).length > max) {
+      if (buf) out.push(buf)
+      buf = p
+    } else {
+      buf += p
+    }
+  }
+  if (buf) out.push(buf)
+  return out.filter((x) => x.trim())
+}
+
+async function ttsDeepseek(text, voice, root) {
   const key = deepseekKey(root)
   if (!key) throw new Error('没读到 DEEPSEEK_API_KEY')
-  const voiceId = VOICE_IDS.includes(voice) ? voice : 'stella'
-  const r = await fetch(TTS_API, {
+  const voiceId = DEEPSEEK_VOICES.includes(voice) ? voice : 'stella'
+  const r = await fetch(DEEPSEEK_TTS, {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -96,7 +163,79 @@ async function ttsWav(text, voice, root) {
   }
   const buf = Buffer.from(await r.arrayBuffer())
   if (!buf.length) throw new Error('TTS 返回空音频')
-  return buf
+  return { buf, mime: 'audio/wav' }
+}
+
+function breezeError(status, body) {
+  const tail = body ? '：' + String(body).slice(0, 200) : ''
+  if (status === 401 || status === 403) return new Error('Breeze key 无效或没权限（' + status + '）' + tail)
+  if (status === 429) return new Error('Breeze 返回 429：免费积分用完了或并发超限——积分要每天在网页手动领' + tail)
+  if (status === 422) return new Error('Breeze 拒绝了这次请求（422）' + tail)
+  return new Error('Breeze HTTP ' + status + tail)
+}
+
+async function ttsBreeze(text, st, root) {
+  const key = breezeKey(root)
+  if (!key) throw new Error('没读到 BREEZE_API_KEY')
+  const voiceId = String(st.breeze_voice_id || '').trim()
+  if (!voiceId) throw new Error('还没填 Breeze 的 voice_id（去 Breeze 工作台选一个音色，复制 voc_ 开头的 id）')
+
+  const chunks = chunkText(String(text || ''), BREEZE_CHUNK)
+  if (!chunks.length) throw new Error('要念的文本为空')
+
+  const bufs = []
+  for (const chunk of chunks) {
+    const url = BREEZE_API + '/text-to-speech/' + encodeURIComponent(voiceId)
+      + '?output_format=' + (chunks.length > 1 ? 'mp3_24000_128' : 'mp3')
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: chunk,
+        ...(st.breeze_model ? { model_id: st.breeze_model } : {}),
+        ...(st.breeze_instructions ? { instructions: st.breeze_instructions } : {}),
+      }),
+    })
+    if (!r.ok) {
+      let msg = ''
+      try { msg = await r.text() } catch (e) { /* ignore */ }
+      throw breezeError(r.status, msg)
+    }
+    const buf = Buffer.from(await r.arrayBuffer())
+    if (!buf.length) throw new Error('Breeze 返回空音频')
+    bufs.push(buf)
+  }
+  // 同参数 mp3 直接字节拼接可播；只有一块时就是原始返回
+  return { buf: bufs.length === 1 ? bufs[0] : Buffer.concat(bufs), mime: 'audio/mpeg' }
+}
+
+/**
+ * 统一入口：按当前 provider 合成。
+ * Breeze 失败且本机有 DeepSeek key 时自动回落，并把原因带回去（UI 会提示，不静默）。
+ */
+async function ttsAudio(text, st, root) {
+  const provider = normalizeProvider(st && st.provider)
+  if (provider === 'breeze') {
+    try {
+      const r = await ttsBreeze(text, st, root)
+      return { ...r, provider: 'breeze', fallback: false, note: '' }
+    } catch (e) {
+      const reason = (e && e.message) ? e.message : String(e)
+      if (!deepseekKey(root)) throw e
+      const r = await ttsDeepseek(text, st && st.voice_id, root)
+      return { ...r, provider: 'deepseek', fallback: true, note: 'Breeze 失败，已回落 DeepSeek：' + reason }
+    }
+  }
+  const r = await ttsDeepseek(text, st && st.voice_id, root)
+  return { ...r, provider: 'deepseek', fallback: false, note: '' }
+}
+
+/** 当前 provider 是否具备"能出声"的条件 */
+function readyOf(st, root) {
+  if (normalizeProvider(st.provider) === 'breeze') {
+    return !!(breezeKey(root) && String(st.breeze_voice_id || '').trim())
+  }
+  return !!deepseekKey(root)
 }
 
 function readBody(req, limit) {
@@ -130,38 +269,47 @@ function sendJson(res, code, obj) {
   res.end(b)
 }
 
-function sendAudio(res, buf) {
+function sendAudio(res, out) {
   if (res.headersSent) { try { res.end() } catch (e) {} return }
   res.statusCode = 200
-  res.setHeader('Content-Type', 'audio/wav')
-  res.setHeader('Content-Length', String(buf.length))
+  res.setHeader('Content-Type', (out && out.mime) || 'audio/wav')
+  res.setHeader('Content-Length', String(out.buf.length))
   res.setHeader('Cache-Control', 'no-store')
-  res.end(buf)
+  // 让页面知道这声音是谁出的、有没有回落；note 里可能有中文，走 base64 避免头编码问题
+  res.setHeader('X-Voice-Provider', String((out && out.provider) || 'unknown'))
+  res.setHeader('X-Voice-Fallback', out && out.fallback ? '1' : '0')
+  if (out && out.note) {
+    res.setHeader('X-Voice-Note-B64', Buffer.from(String(out.note), 'utf8').toString('base64'))
+  }
+  res.end(out.buf)
 }
 
 async function handle(req, res, url, app, rootArg) {
   const root = dataRoot(rootArg)
 
   if (url.pathname === '/api/voice') {
+    const st = readState(root)
     if (req.method === 'GET') {
-      const st = readState(root)
       sendJson(res, 200, {
         ok: true,
-        enabled: st.enabled,
-        voice_id: st.voice_id,
-        configured: !!deepseekKey(root),
+        ...st,
+        configured: readyOf(st, root),
+        deepseek_configured: !!deepseekKey(root),
+        breeze_configured: !!breezeKey(root),
+        breeze_chunk: BREEZE_CHUNK,
         diaryToday: heartEntries(app).length,
       })
       return
     }
     if (req.method === 'POST') {
       const body = await readBody(req)
-      const st = writeState(root, body)
+      const st2 = writeState(root, body)
       sendJson(res, 200, {
         ok: true,
-        enabled: st.enabled,
-        voice_id: st.voice_id,
-        configured: !!deepseekKey(root),
+        ...st2,
+        configured: readyOf(st2, root),
+        deepseek_configured: !!deepseekKey(root),
+        breeze_configured: !!breezeKey(root),
       })
       return
     }
@@ -172,14 +320,24 @@ async function handle(req, res, url, app, rootArg) {
   if (url.pathname === '/api/voice/preview' && req.method === 'POST') {
     const st = readState(root)
     if (!st.enabled) { sendJson(res, 403, { ok: false, error: '先开启语音合成' }); return }
-    if (!deepseekKey(root)) { sendJson(res, 503, { ok: false, error: '没读到 DEEPSEEK_API_KEY' }); return }
+    if (!readyOf(st, root)) {
+      sendJson(res, 503, {
+        ok: false,
+        error: st.provider === 'breeze'
+          ? 'Breeze 还没配好：需要 key（breeze-key.txt）和 voice_id'
+          : '没读到 DEEPSEEK_API_KEY',
+      })
+      return
+    }
     const body = await readBody(req)
     const text = String((body && body.text) || '').trim()
     if (!text) { sendJson(res, 400, { ok: false, error: '试听文本为空' }); return }
-    const voice = body && VOICE_IDS.includes(body.voice_id) ? body.voice_id : st.voice_id
+    // 试听允许临时选 DeepSeek 音色；换了音色不写回状态
+    const stNow = DEEPSEEK_VOICES.includes(body && body.voice_id)
+      ? { ...st, voice_id: body.voice_id }
+      : st
     try {
-      const buf = await ttsWav(text, voice, root)
-      sendAudio(res, buf)
+      sendAudio(res, await ttsAudio(text, stNow, root))
     } catch (e) {
       sendJson(res, 502, { ok: false, error: e && e.message ? e.message : String(e) })
     }
@@ -189,12 +347,19 @@ async function handle(req, res, url, app, rootArg) {
   if (url.pathname === '/api/voice/diary' && req.method === 'POST') {
     const st = readState(root)
     if (!st.enabled) { sendJson(res, 403, { ok: false, error: '先开启语音合成' }); return }
-    if (!deepseekKey(root)) { sendJson(res, 503, { ok: false, error: '没读到 DEEPSEEK_API_KEY' }); return }
+    if (!readyOf(st, root)) {
+      sendJson(res, 503, {
+        ok: false,
+        error: st.provider === 'breeze'
+          ? 'Breeze 还没配好：需要 key（breeze-key.txt）和 voice_id'
+          : '没读到 DEEPSEEK_API_KEY',
+      })
+      return
+    }
     const entries = heartEntries(app)
     if (!entries.length) { sendJson(res, 404, { ok: false, error: '今天还没有写心路历程' }); return }
     try {
-      const buf = await ttsWav('今天的心路历程。\n' + entries.join('\n'), st.voice_id)
-      sendAudio(res, buf)
+      sendAudio(res, await ttsAudio('今天的心路历程。\n' + entries.join('\n'), st, root))
     } catch (e) {
       sendJson(res, 502, { ok: false, error: e && e.message ? e.message : String(e) })
     }
@@ -204,4 +369,8 @@ async function handle(req, res, url, app, rootArg) {
   sendJson(res, 404, { ok: false, error: 'not found' })
 }
 
-module.exports = { handle }
+module.exports = {
+  handle,
+  // 单测用；生产路径只走 handle
+  _test: { readState, writeState, ttsAudio, chunkText, statePath, readyOf, deepseekKey, breezeKey },
+}

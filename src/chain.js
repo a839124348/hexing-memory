@@ -21,13 +21,57 @@
 const fs = require('fs');
 const path = require('path');
 const { withWriteLock } = require('./lock');
-const { localMinute } = require('./time');
+const { localMinute, localDay } = require('./time');
 
 const MAX_HEADER = 500;          // 头部硬上限（建议 ≤200；常识层索引只取头部）
 const MAX_NODES_PER_APPEND = 50; // 单次追加上限，防一次灌爆
+const MAX_REFS = 200;            // 单节点来源引用上限；104 条一轮段压缩要能完整放下
 
 // 顶层根固定九条；工具/LLM 只能挂到这些根或已有链，不能自己造新根。
 const DEFAULT_ROOTS = new Set(['身份', '项目', '学习', '关系', '避坑', '存储', '想法', '日常', '约定链']);
+
+function nodeRefsInfo(n) {
+  const src = Array.isArray(n && n.refs) ? n.refs : (Array.isArray(n && n.rawIds) ? n.rawIds : []);
+  const all = [...new Set(src.map((x) => String(x || '').trim()).filter(Boolean))];
+  return { refs: all.slice(0, MAX_REFS), total: all.length };
+}
+
+function nodeRefs(n) {
+  return nodeRefsInfo(n).refs;
+}
+
+function makeNode(n) {
+  const text = String((n && n.text) || '').trim();
+  if (!text) return null;
+  const explicitT = String((n && n.t) || '').trim();
+  const info = nodeRefsInfo(n);
+  const refs = info.refs;
+  return {
+    t: explicitT || localMinute(),
+    // 修复旧数据时靠它区分：local=本机生成，explicit/llm/raw=调用方给的时间。
+    tSource: explicitT ? String(n.tSource || 'explicit') : 'local',
+    who: ['我', '你', '我们'].includes(n && n.who) ? n.who : '',
+    type: n && n.type === 'state' ? 'state' : 'event',
+    text,
+    source: String((n && n.source) || '').slice(0, 120),
+    ...(n && n.projectDir ? { projectDir: String(n.projectDir).slice(0, 500) } : {}),
+    ...(refs.length ? { refs } : {}),
+    ...(info.total > refs.length ? { refsTotal: info.total, refsTruncated: true } : {}),
+    superseded: false,
+  };
+}
+
+function headerFlags(c) {
+  const nodeCount = (c.nodes || []).length;
+  return {
+    total: nodeCount,
+    needHeader: nodeCount >= 5 && !c.header,
+    needRefresh: !!c.header && c.headerBy !== 'manual'
+      && (nodeCount - Number(c.headerNodeCount || 0)) >= 5,
+    headerNodeCount: Number(c.headerNodeCount || 0),
+    headerBy: c.headerBy || '',
+  };
+}
 
 class ChainStore {
   constructor(dataDir) {
@@ -215,7 +259,7 @@ class ChainStore {
   /**
    * 追加节点（只追加，不覆盖历史）
    * @param {string} name 链名
-   * @param {object} node { t, who, type, text, source }
+   * @param {object} node { t, who, type, text, source, refs }
    */
   append(name, node) {
     return withWriteLock(this.root, () => {
@@ -229,19 +273,8 @@ class ChainStore {
 
       const added = [];
       for (const n of list) {
-        const text = String((n && n.text) || '').trim();
-        if (!text) continue;
-        const explicitT = String((n && n.t) || '').trim();
-        const item = {
-          t: explicitT || localMinute(),
-          // 修复旧数据时靠它区分：local=本机生成，explicit/llm/raw=调用方给的时间。
-          tSource: explicitT ? String(n.tSource || 'explicit') : 'local',
-          who: ['我', '你', '我们'].includes(n.who) ? n.who : '',
-          type: n.type === 'state' ? 'state' : 'event',
-          text,
-          source: String(n.source || '').slice(0, 120),
-          superseded: false,
-        };
+        const item = makeNode(n);
+        if (!item) continue;
         // 状态节点：同一条链里，之前同主题的旧状态标 superseded
         // （只做最简单的判定：who 相同 + type=state，不猜语义——
         //   真正的"是否同一主题"应该由调用方用 supersedes 字段显式指出）
@@ -258,15 +291,93 @@ class ChainStore {
 
       c.updatedAt = new Date().toISOString();
       this._write(c);
-
       // 节点 ≥5 且还没头部 → 提示该建头部了（不自动生成，需要 LLM 或人写）
-      const needHeader = c.nodes.length >= 5 && !c.header;
-      const needRefresh = !!c.header && c.headerBy !== 'manual'
-        && (c.nodes.length - Number(c.headerNodeCount || 0)) >= 5;
+      return { ok: true, name, added: added.length, ...headerFlags(c) };
+    });
+  }
+
+  /**
+   * 按天写节点：同一天只保留一条，新要点并进当天最后一条。
+   * 用于「日常」和「项目链-*」这类按天归档的链，防止一天刷出一堆碎节点。
+   *
+   * - 只合并同一天、未 superseded 的节点；不同天仍各一条；
+   * - 合并前先备份，备份失败不改链；
+   * - 文本首行已存在时视为重复，只补 refs，不重复拼文本；
+   * - refs 取 node.refs 或 node.rawIds，合并时取并集，保留原文来源。
+   * @param {string} name 链名
+   * @param {object} node { t, who, type, text, source, refs, rawIds }
+   * @param {{day?:string}} opt day 可显式指定 YYYY-MM-DD；默认取 node.t 的日期或今天
+   */
+  upsertDay(name, node, opt = {}) {
+    return withWriteLock(this.root, () => {
+      const c = this._read(name);
+      if (!c) return { ok: false, error: '链不存在：' + name + '（先用 create 建链）' };
+
+      const item = makeNode(node);
+      if (!item) return { ok: false, error: '节点 text 不能为空' };
+
+      const explicitT = String((node && node.t) || '').trim();
+      const day = String(opt.day || (explicitT ? explicitT.slice(0, 10) : localDay())).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+        return { ok: false, error: 'day 必须是 YYYY-MM-DD：' + day };
+      }
+
+      const nodes = Array.isArray(c.nodes) ? c.nodes : (c.nodes = []);
+      const index = (() => {
+        for (let i = nodes.length - 1; i >= 0; i--) {
+          const n = nodes[i];
+          if (!n.superseded && String(n.t || '').slice(0, 10) === day) return i;
+        }
+        return -1;
+      })();
+
+      if (index < 0) {
+        nodes.push(item);
+        c.updatedAt = new Date().toISOString();
+        this._write(c);
+        return { ok: true, name, merged: false, added: 1, ...headerFlags(c) };
+      }
+
+      const target = nodes[index];
+      const refsInfo = nodeRefsInfo(node);
+      const beforeRefs = Array.isArray(target.refs) ? target.refs.length : 0;
+      const beforeTotal = Number(target.refsTotal) || beforeRefs;
+      const union = [...new Set([...(Array.isArray(target.refs) ? target.refs : []), ...refsInfo.refs])];
+      const total = Math.max(beforeTotal, union.length);
+      const nextRefs = union.slice(0, MAX_REFS);
+      const first = item.text.split('\n')[0];
+      const duplicate = String(target.text || '').includes(first);
+      const refsChanged = nextRefs.length !== beforeRefs || total !== beforeTotal;
+
+      if (duplicate && !refsChanged) {
+        return {
+          ok: true, name, merged: true, skipped: true, added: 0, refsChanged: false,
+          nodeIndex: index, mergeCount: Number(target.mergeCount) || 1,
+          ...headerFlags(c),
+        };
+      }
+
+      const backup = this._backup(name);
+      if (!duplicate) {
+        target.text = String(target.text || '').trim() + '；' + item.text;
+        target.mergeCount = (Number(target.mergeCount) || 1) + 1;
+        target.mergedAt = new Date().toISOString();
+      }
+      if (nextRefs.length) target.refs = nextRefs;
+      if (item.projectDir && !target.projectDir) target.projectDir = item.projectDir;
+      if (total > nextRefs.length) {
+        target.refsTotal = total;
+        target.refsTruncated = true;
+      } else {
+        delete target.refsTotal;
+        delete target.refsTruncated;
+      }
+      c.updatedAt = new Date().toISOString();
+      this._write(c);
       return {
-        ok: true, name, added: added.length, total: c.nodes.length,
-        needHeader, needRefresh,
-        headerNodeCount: Number(c.headerNodeCount || 0), headerBy: c.headerBy || '',
+        ok: true, name, merged: true, skipped: duplicate, added: 0, refsChanged,
+        nodeIndex: index, mergeCount: Number(target.mergeCount) || 1,
+        backup, ...headerFlags(c),
       };
     });
   }

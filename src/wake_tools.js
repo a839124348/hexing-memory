@@ -1,17 +1,23 @@
 /**
  * wake_tools.js — 唤醒轮的工具策略
  *
- * 目标不是“禁止她思考”，而是“别在刚醒来的一次里造成不可逆影响”：
- * - 读：允许
- * - 追加：允许（草稿、链节点、话题）
- * - 覆盖/删除/执行任务：拒绝
+ * 目标：她想看一眼可以，但不能在刚醒来的一次里造成不可逆影响。
+ * - 读：允许（文件、grep、联网、查记忆、读链网）
+ * - 写记忆：拒绝（草稿、链节点、话题）
+ * - 执行/改动：拒绝（bash / write / edit / 任务 / 定时 / 回填 / 子 agent）
+ *
+ * 为什么连"追加"也关掉（2026-11-19 改）：
+ *   原来允许 memory_write / chain append / topic add。但唤醒是她自己的时刻，
+ *   往里写会触发提炼、产出大量"我今天醒来想到…"的低价值节点，还会把 AI 的自言自语
+ *   混进记忆结构。她说的话本来就会以 origin=wake 进 raw，想看自己说过什么用
+ *   memory_recall 就够，不需要再主动记账。
  *
  * 纯函数，单测覆盖；插件在 tools/pre-execute 里调用。
  */
 
 const READ_ONLY = new Set([
   'read', 'glob', 'grep', 'web_search', 'web_fetch', 'ask_user_question', 'skill',
-  'memory_search', 'memory_common', 'memory_draft', 'memory_support',
+  'memory_search', 'memory_recall', 'memory_common', 'memory_draft', 'memory_support',
 ]);
 
 const READ_ACTIONS = {
@@ -22,42 +28,29 @@ const READ_ACTIONS = {
   'memory_onboarding': new Set(['status', 'check', 'voice_get']),
 };
 
-const APPEND_ACTIONS = {
-  'memory_chain': new Set(['append', 'create']),
-  'memory_topic': new Set(['add']),
-};
-
-const APPEND_TOOLS = new Set(['memory_write']);
-
 function decideWakeTool(name, args) {
   const tool = String(name || '').trim();
   if (!tool) return { allow: false, reason: '唤醒轮没有工具名' };
 
   if (READ_ONLY.has(tool)) return { allow: true, reason: 'read-only' };
-  if (APPEND_TOOLS.has(tool)) return { allow: true, reason: 'append-only' };
 
   const action = String((args && args.action) || '').trim().toLowerCase();
-  if (READ_ACTIONS[tool] || APPEND_ACTIONS[tool]) {
-    const read = READ_ACTIONS[tool] || new Set();
-    const append = APPEND_ACTIONS[tool] || new Set();
-    if (read.has(action)) return { allow: true, reason: 'read-only' };
-    if (append.has(action)) return { allow: true, reason: 'append-only' };
+  if (READ_ACTIONS[tool]) {
+    if (READ_ACTIONS[tool].has(action)) return { allow: true, reason: 'read-only' };
     return {
       allow: false,
-      reason: `唤醒轮只允许读取或追加 ${tool}；${action || '这个 action'} 会覆盖/删除，先回到正常对话再做。`,
+      reason: `唤醒轮只允许读 ${tool}；${action || '这个 action'} 会改记忆，先回到正常对话再做。`,
     };
   }
 
   return {
     allow: false,
-    reason: '唤醒轮只允许读取和追加；删除、覆盖、执行任务先回到正常对话再做。',
+    reason: '唤醒轮只允许读取和查记忆；写记忆、执行任务都先回到正常对话再做。',
   };
 }
 
 module.exports = {
   READ_ONLY,
   READ_ACTIONS,
-  APPEND_ACTIONS,
-  APPEND_TOOLS,
   decideWakeTool,
 };

@@ -72,6 +72,7 @@ dsh --profile web --patch ./dsh-plugin/cordis.local.yml
 |:--|:--|:--|
 | `memory_write` | 写草稿（一次发言一条，原文不改） | 用户明确说“记住” |
 | `memory_search` | 检索草稿 + 链节点 + 正式存档（向量；可带 `chain` 过滤） | 用户问“之前说过什么 / 这条链里说过什么” |
+| `memory_recall` | 按位置读一段**连续原话**（around / tail / after，默认当前会话，每条带 `[raw:id]`） | 用户问“当时是怎么说的 / 后来呢”；search 只给散点、需要补前后文 |
 | `memory_draft` | 看最近未提炼的跨会话草稿（带“距今多久”） | 用户问“刚才那个 / 另一个窗口” |
 | `memory_common` | 读常识层 | 手动刷新（正常由请求前自动注入） |
 | `memory_manual` | 分节读 RULES、记录进度、`ack` 解锁 | 首次安装/升级先通读；迁移前必读 |

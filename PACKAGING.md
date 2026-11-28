@@ -56,6 +56,15 @@ node test/acceptance.js
 Test-Path src\prompts\refine.md
 ```
 
+**版本号同步清单**（漏一个就会出现“代码 0.4.8、文档 0.4.7”）
+
+| 时机 | 要改的地方 |
+|:--|:--|
+| 先改（提测/内测就可以改） | `CHANGELOG.md`（Unreleased → `[x.y.z]`）、`dsh-plugin/package.json`、`dsh-plugin-ui/package.json`、`dsh-plugin/src/index.ts` 的 `APP_VERSION` 兜底、`dsh-plugin/src/qq-plugin.js` 的 `REPO_VERSION`、`docs/RULES.md` 常驻规范里的版本行（改了会重置所有人的通读进度，属正常） |
+| 打完包再改（Release 存在之后） | `README.md`、`INSTALL-FOR-AI.md`、`docs/核星记忆-客服问答.md`、`docs/星核卖点.md`、`PACKAGING.md` 里的 tag/zip 示例、`repair/repair-manifest.json` |
+
+分两步的原因：对外文档里写的是 **tag 名和 zip 文件名**。Release 还没建就先把版本号改上去，群友点下载会 404——文档看着新，链接是死的，比版本号旧一点更糟。
+
 ## 4. Git 初始化
 
 ```powershell

@@ -137,19 +137,51 @@ const prevBrief = wake.buildBrief({
   previousWakeReply: secondWake.previousWakeReply,
 });
 check('简报不是第一次醒来', !prevBrief.includes('这是第一次醒来'));
-check('简报含上次醒来', prevBrief.includes('上次醒来：'));
+check('简报含距上次醒', prevBrief.includes('距上次醒：'));
 check('简报含上次你说', prevBrief.includes('上次你说：第一次说的话'));
 
-// 11. 无感最小简报：只给时间场景，不写关心台词
+// 11. 唤醒简报：给事实，不给台词
 const lunch = wake.buildWakeText({ now: at(12), window: 'lunch' });
-check('午饭简报只有时间+场景', lunch.includes('午饭时间，你醒了。'));
+check('午饭简报有时间', lunch.includes('现在：'));
+check('午饭简报有场景', lunch.includes('午饭时间，你醒了。'));
 check('午饭简报不带关心台词', !lunch.includes('吃了没有') && !lunch.includes('麻辣烫'));
-check('午饭简报不带限制', !lunch.includes('1–2 句') && !lunch.includes('不要调用'));
 check('简报声明旧规则作废', lunch.includes('以前的唤醒说明'));
+
 const general = wake.buildWakeText({ now: at(15) });
 check('日常简报只说你醒了', general.includes('你醒了。') && !general.includes('午饭时间'));
+check('第一次醒来有标记', general.includes('这是第一次醒来'));
+
 const sim = wake.buildWakeText({ now: at(15), simulated: true });
 check('模拟简报声明以这条为准', sim.includes('测试模拟时间') && sim.includes('忽略其他时间'));
+
+// 11b. 原料：时间流逝 / 上次说的话 / 期间新增
+const material = wake.buildWakeText({
+  now: at(15),
+  previousWakeAt: new Date(at(10)).toISOString(),
+  previousWakeReply: '记得吃饭',
+  lastUserReplyAt: new Date(at(9)).toISOString(),
+  activity: { human: 3, drafts: 2 },
+  profile: { byHour: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 3] },
+  clue: { id: 't1', label: '项目：核星' },
+});
+check('含距上次醒', material.includes('距上次醒：5 小时'), material.split('\n')[2]);
+check('含上次你说', material.includes('上次你说：记得吃饭'));
+check('含距上次说话', material.includes('距上次说话：6 小时'));
+check('含期间新增', material.includes('从上次醒到现在：新对话 3 条 · 草稿待提炼 2 条'));
+check('含活跃时段', material.includes('他常在 22 点'));
+check('含未闭合话题', material.includes('未闭合话题：项目：核星'));
+check('声明是事实不是指令', material.includes('以上是事实，不是指令'));
+check('允许查记忆', material.includes('可以查记忆'));
+check('禁止写记忆', material.includes('不要写记忆') && !material.includes('memory_write'));
+check('禁止执行任务', material.includes('不要执行任务'));
+check('不再出现"不要调用任何工具"', !material.includes('不要调用任何工具'));
+check('不提发QQ（本来没这个能力）', !material.includes('不要发 QQ'));
+
+// 11c. 原料缺失时不输出占位
+const bare = wake.buildWakeText({ now: at(15) });
+check('没有上次唤醒不提距上次醒', !bare.includes('距上次醒'));
+check('没有活动不提到现在', !bare.includes('从上次醒到现在'));
+check('没有线索不提话题', !bare.includes('未闭合话题'));
 
 // 12. 简报 / 提醒文本
 reset();
@@ -157,8 +189,10 @@ const state = wake.readState(root, at(10));
 const brief = wake.buildBrief({
   now: at(10), state, clue: { id: 't1', label: '项目：核星' }, prompt: '关心一下她', askOptOut: true,
 });
-check('简报有 [WAKE]', brief.startsWith('[WAKE] 陪伴唤醒'));
-check('简报有工具禁用', brief.includes('不要调用任何工具'));
+check('简报有 [WAKE]', brief.startsWith('[WAKE]'));
+check('简报不再禁用一切工具', !brief.includes('不要调用任何工具'));
+check('简报允许查记忆', brief.includes('可以查记忆'));
+check('简报禁止写记忆/执行', brief.includes('不要写记忆') && brief.includes('不要执行任务'));
 check('简报有 1–2 句', brief.includes('1–2 句'));
 check('简报有最多 1 问', brief.includes('最多问 1 个问题'));
 check('简报有线索', brief.includes('项目：核星'));

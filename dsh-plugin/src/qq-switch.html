@@ -76,6 +76,7 @@
   h1{margin:0;font-size:27px;font-weight:500;letter-spacing:.10em;line-height:1.2}
   .sub{margin:8px 0 0;color:var(--muted);font-size:12px;line-height:1.8;letter-spacing:.02em}
   .sub em{font-style:normal;color:#c8d3ff}
+  .hero-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
   .back{
     flex:none;display:inline-flex;align-items:center;gap:8px;
     color:#b9c8ff;text-decoration:none;font-size:12px;
@@ -324,10 +325,16 @@
         <p class="sub">两种连接方式二选一 · <em>同一时间只连一条线</em> · 切换后需重启 DSH</p>
       </div>
     </div>
-    <a class="back" href="/">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
-      返回总览
-    </a>
+    <div class="hero-links">
+      <a class="back" href="/qq-stickers">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M9 10h.01"/><path d="M15 10h.01"/><path d="M8.8 14c.9 1.2 1.9 1.8 3.2 1.8s2.3-.6 3.2-1.8"/></svg>
+        图片表情库
+      </a>
+      <a class="back" href="/">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        返回总览
+      </a>
+    </div>
   </header>
 
   <section class="rail" aria-label="当前状态">
@@ -436,6 +443,27 @@ official:
   <section class="sect">
     <div class="sect-head">
       <span class="sect-no">03</span>
+      <h2 class="sect-title">图片表情库</h2>
+      <span class="sect-rule"></span>
+    </div>
+
+    <div class="card" style="cursor:default">
+      <h2>让模型发自己收藏的表情 <span class="tag">OneBot</span></h2>
+      <p class="lede">从本地导入图片并命名；模型只看到名字和标签，回复里写 <code>[sticker:名字]</code>，OneBot 出站时转成图片段。</p>
+      <ul class="facts">
+        <li>支持 <b>png / jpg / gif / webp</b>，单张 ≤2MB</li>
+        <li>可停用、可删除；停用后不再出现在给模型的提示里</li>
+        <li>群聊和 owner 私聊都能用；<b>QQ 官方机器人不走这套图片段</b></li>
+      </ul>
+      <div class="copy-row">
+        <a class="ghost-link" href="/qq-stickers">打开图片表情库 →</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="sect">
+    <div class="sect-head">
+      <span class="sect-no">04</span>
       <h2 class="sect-title">交给模型</h2>
       <span class="sect-rule"></span>
     </div>
@@ -499,6 +527,7 @@ official:
 <div class="bar">
   <div class="bar-inner">
     <button id="save" disabled>保存并重启 DSH</button>
+    <a class="ghost-link" href="/qq-stickers">图片表情库</a>
     <a class="ghost-link" href="/qq-groups" target="_blank" rel="noopener noreferrer">查看群 24h 活动 ↗</a>
     <span id="msg"></span>
   </div>

@@ -6,6 +6,11 @@
  * 只有“这一轮的用户消息 source.kind === 'hexing-qq'”才把助手回复发回 QQ，
  * UI 触发的轮次绝不外发。
  *
+ * 唤醒例外（2026-11-19）：
+ *   陪伴唤醒的消息 source.kind 是 'memory-wake'，不是 'hexing-qq'，所以默认发不出去。
+ *   如果 allowWakePrivate 为真（第三方 OneBot 接入）且是私聊，放行这一轮的回复。
+ *   官方 bot 不放行（主动推送有平台限制）；群聊永不放行。
+ *
  * 出站闸门拦截“限流”时不丢消息：进每个会话的待发队列，等窗口过了按顺序发。
  */
 
@@ -20,16 +25,19 @@ function blocksToText(blocks) {
 }
 
 const QQ_SOURCE = 'hexing-qq';
+const WAKE_SOURCE = 'memory-wake';
 
 export class QQOutbound {
-  constructor({ ctx, sessionMap, send, logger, guard }) {
+  constructor({ ctx, sessionMap, send, logger, guard, allowWakePrivate = false }) {
     this.ctx = ctx;
     this.sessionMap = sessionMap;
     this.send = send;
     this.log = logger || console;
     this.guard = guard || null;
+    // 只有第三方 OneBot 接入才允许把唤醒回复发到私聊
+    this.allowWakePrivate = allowWakePrivate === true;
     this.buffers = new Map(); // sessionId -> 当前轮 assistant 文本
-    this.turns = new Map(); // sessionId -> { turn, fromQQ }
+    this.turns = new Map(); // sessionId -> { turn, fromQQ, fromWake }
     this.pending = new Map(); // sessionId -> 等待限流的文本队列
     this.timers = new Map(); // sessionId -> 延迟 drain 定时器
     this.draining = new Set(); // sessionId -> 正在 drain
@@ -49,14 +57,16 @@ export class QQOutbound {
     if (event?.type === 'turn/start') {
       // 新一轮开始：清掉上一轮残留，默认“不是 QQ 触发”。
       this.buffers.delete(sessionId);
-      this.turns.set(sessionId, { turn: data.turn, fromQQ: false });
+      this.turns.set(sessionId, { turn: data.turn, fromQQ: false, fromWake: false });
       return;
     }
 
     if (event?.type === 'user/message') {
-      if (data.source && data.source.kind === QQ_SOURCE) {
-        const state = this.turns.get(sessionId) || { turn: undefined, fromQQ: false };
-        state.fromQQ = true;
+      const kind = data.source && data.source.kind;
+      if (kind === QQ_SOURCE || kind === WAKE_SOURCE) {
+        const state = this.turns.get(sessionId) || { turn: undefined, fromQQ: false, fromWake: false };
+        if (kind === QQ_SOURCE) state.fromQQ = true;
+        if (kind === WAKE_SOURCE) state.fromWake = true;
         this.turns.set(sessionId, state);
       }
       return;
@@ -75,16 +85,24 @@ export class QQOutbound {
     if (event?.type === 'turn/end') {
       const state = this.turns.get(sessionId);
       this.turns.delete(sessionId);
-      if (!state || !state.fromQQ) {
-        // UI 触发的轮次：只丢缓冲，不发 QQ。
+      if (!state || !this._shouldSend(state, chat)) {
+        // UI / 唤醒（非私聊或官方接入）触发的轮次：只丢缓冲，不发 QQ。
         if (this.buffers.has(sessionId)) {
           this.buffers.delete(sessionId);
-          this.log.info?.(`[qq] 跳过非 QQ 轮次 ${sessionId}（turn=${state?.turn ?? data.turn ?? '?'}）`);
+          this.log.info?.(`[qq] 跳过非 QQ 轮次 ${sessionId}（turn=${state?.turn ?? data.turn ?? '?'}${state?.fromWake ? ' wake' : ''}）`);
         }
         return;
       }
       this.flush(sessionId).catch((e) => this.log.error?.(`[qq] 出站失败：${e.message}`));
     }
+  }
+
+  /** 这一轮的回复该不该发到 QQ。 */
+  _shouldSend(state, chat) {
+    if (state.fromQQ) return true;
+    // 唤醒轮：只在「第三方 OneBot」+「私聊」时放行；群聊与官方 bot 都不发
+    if (state.fromWake && this.allowWakePrivate && chat && chat.kind === 'private') return true;
+    return false;
   }
 
   _chatOf(sessionId) {

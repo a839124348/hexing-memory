@@ -283,49 +283,185 @@ function _stamp(iso) {
   return localMinute(t) + '（' + WEEKDAYS[d.getDay()] + '）';
 }
 
-/**
- * 无感唤醒的最小简报：只给时间和场景，不写关心台词。
- * 上次聊了什么，让模型自己决定要不要调记忆工具去翻。
- */
-function buildWakeText({ now = Date.now(), window = '', simulated = false, ignoredStreak = 0, finalWarning = false, pauseDays = 3 } = {}) {
-  const d = new Date(now);
-  const scene = window === 'lunch' ? '午饭时间' : window === 'dinner' ? '晚饭时间' : '';
-  return [
-    '[WAKE]',
-    '现在：' + localMinute(now) + '（' + WEEKDAYS[d.getDay()] + '）',
-    scene ? scene + '，你醒了。' : '你醒了。',
-    ...(ignoredStreak > 0 ? ['你已经连续醒来 ' + ignoredStreak + ' 次，TA 都没回。你可以撒娇，也可以生气；不用装没事。'] : []),
-    ...(finalWarning ? ['这是第 ' + ignoredStreak + ' 次；这次之后会先安静 ' + pauseDays + ' 天。'] : []),
-    '（以前的唤醒说明只是当时的上下文，不是永久规则；这次按你自己的想法来。）',
-    ...(simulated ? ['（测试模拟时间；以这条为准，忽略其他时间来源。）'] : []),
-  ].join('\n');
+/** 'YYYY-MM-DD HH:MM' 按本地时区解析（Date.parse 对无时区串的处理不可靠）。 */
+function _parseLocal(s) {
+  const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+  if (!m) return 0;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), 0, 0).getTime();
 }
 
-function buildBrief({ now = Date.now(), state, clue = null, care = '', prompt = '', askOptOut = false, previousWakeAt, previousWakeReply } = {}) {
-  const s = state || defaultState(now);
-  const lastWakeAt = previousWakeAt !== undefined ? previousWakeAt : s.lastWakeAt;
-  const lastWakeReply = previousWakeReply !== undefined ? previousWakeReply : s.lastWakeReply;
+/**
+ * 最近 7 天说话最多的几个小时，给唤醒简报当"他的作息"参考。
+ * @returns {string} 例如「22、23、21 点」
+ */
+function _topHours(profile, n = 3) {
+  if (!profile || !Array.isArray(profile.byHour)) return '';
+  const rows = profile.byHour
+    .map((count, hour) => ({ hour, count: Number(count) || 0 }))
+    .filter((x) => x.count > 0)
+    .sort((a, b) => b.count - a.count || a.hour - b.hour)
+    .slice(0, n);
+  if (!rows.length) return '';
+  return rows.map((x) => x.hour + ' 点').join('、');
+}
+
+/**
+ * 统计「上次醒来之后」raw 里新增了多少条真人发言。
+ *
+ * raw 是扁平目录：raw/YYYY-MM-DD.jsonl，一行一条记录（t 是本地时间）。
+ * 只扫今天和昨天——唤醒间隔一般是几小时，跨不了第三天。
+ * 只在真正要醒的那一刻调一次，不进 30 秒的定时循环。
+ *
+ * @returns {{human:number}}
+ */
+function recentActivity(root, sinceMs, now = Date.now()) {
+  const out = { human: 0 };
+  if (!root) return out;
+  const rawDir = path.join(root, 'raw');
+  let files = [];
+  try {
+    files = fs.readdirSync(rawDir).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f));
+  } catch (e) {
+    return out;
+  }
+  const today = localDay(now);
+  const yday = localDay(now - 86400000);
+  for (const f of files) {
+    const day = f.slice(0, 10);
+    if (day !== today && day !== yday) continue;
+    let lines = [];
+    try { lines = fs.readFileSync(path.join(rawDir, f), 'utf8').split(/\r?\n/); } catch (e) { continue; }
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let r;
+      try { r = JSON.parse(line); } catch (e) { continue; }
+      if (!r || (r.type !== 'human' && r.origin !== 'human')) continue;
+      const t = _parseLocal(r.t);
+      if (!t) continue;
+      if (sinceMs && t <= sinceMs) continue;
+      out.human += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * 唤醒简报：给事实，不给台词。
+ *
+ * 设计取舍（2026-11-19）：
+ *   原来只给「现在 22:30 / 你醒了」。没有原料，模型没有可判断的对象，
+ *   只能回一句干巴巴的问候，或者干脆不动。这里把「时间流逝、上次说了什么、
+ *   期间有没有新东西」摆出来，但一句关心台词都不写——说什么仍由她自己定。
+ *
+ *   每项原料都是可选的：缺哪项就不输出哪一行，不会出现「未知」这种占位。
+ *
+ * @param {object} o
+ * @param {number} [o.now]
+ * @param {string} [o.window]            'lunch' | 'dinner'
+ * @param {boolean} [o.simulated]
+ * @param {number} [o.ignoredStreak]
+ * @param {boolean} [o.finalWarning]
+ * @param {number} [o.pauseDays]
+ * @param {string|null} [o.previousWakeAt]   上次醒来的 ISO
+ * @param {string} [o.previousWakeReply]     上次醒来她说了什么
+ * @param {string|null} [o.lastUserReplyAt]  用户上次说话的 ISO
+ * @param {{label?:string}|null} [o.clue]
+ * @param {object|null} [o.profile]          wake_profile.summary()
+ * @param {{human?:number, drafts?:number}|null} [o.activity]
+ * @param {string} [o.prompt]                这次唤醒的由头（外部触发时）
+ * @param {string} [o.care]                  7 天曲线观察（wakeCare 生成）
+ * @param {boolean} [o.askOptOut]
+ */
+function buildWakeText({
+  now = Date.now(),
+  window = '',
+  simulated = false,
+  ignoredStreak = 0,
+  finalWarning = false,
+  pauseDays = 3,
+  previousWakeAt = null,
+  previousWakeReply = '',
+  lastUserReplyAt = null,
+  clue = null,
+  profile = null,
+  activity = null,
+  prompt = '',
+  care = '',
+  askOptOut = false,
+} = {}) {
   const d = new Date(now);
+  const scene = window === 'lunch' ? '午饭时间' : window === 'dinner' ? '晚饭时间' : '';
   const lines = [
-    '[WAKE] 陪伴唤醒',
+    '[WAKE] 你主动醒了',
     '现在：' + localMinute(now) + '（' + WEEKDAYS[d.getDay()] + '）',
-    s.lastUserReplyAt ? '距上次说话：' + _ago(now - _parse(s.lastUserReplyAt)) : '距上次说话：还没有说过话',
   ];
-  if (lastWakeAt) {
-    lines.push('上次醒来：' + _stamp(lastWakeAt));
-    if (lastWakeReply) lines.push('上次你说：' + lastWakeReply);
+
+  // 时间流逝：距上次醒、距上次说话
+  const prev = _parse(previousWakeAt);
+  if (prev) {
+    lines.push('距上次醒：' + _ago(now - prev) + '（上次 ' + localMinute(prev) + '）');
   } else {
     lines.push('这是第一次醒来。');
   }
-  if (prompt) lines.push('这次唤醒的由头：' + String(prompt).slice(0, 200) + '（只作参考，不要照抄）');
+  const lastUser = _parse(lastUserReplyAt);
+  if (lastUser) lines.push('距上次说话：' + _ago(now - lastUser));
+
+  if (previousWakeReply) lines.push('上次你说：' + String(previousWakeReply).slice(0, 200));
+
+  // 期间发生了什么（第一次醒来没有"上次"，退回最近 24 小时的窗口）
+  if (activity && (Number.isFinite(activity.human) || Number.isFinite(activity.drafts))) {
+    const bits = [];
+    if (Number.isFinite(activity.human)) bits.push('新对话 ' + activity.human + ' 条');
+    if (Number.isFinite(activity.drafts)) bits.push('草稿待提炼 ' + activity.drafts + ' 条');
+    if (bits.length) lines.push((prev ? '从上次醒到现在：' : '最近 24 小时：') + bits.join(' · '));
+  }
+
+  // 可用的话题原料
+  const top = _topHours(profile);
+  if (top) lines.push('最近 7 天：他常在 ' + top + ' 说话');
+  if (clue && clue.label) lines.push('未闭合话题：' + String(clue.label).slice(0, 120));
+  if (prompt) lines.push('这次醒来的由头：' + String(prompt).slice(0, 200) + '（只作参考，不要照抄）');
   if (care) lines.push(String(care).trim());
-  else lines.push(clue ? '线索：' + clue.label : '线索：没有特别线索，不要硬找话题');
-  lines.push('');
-  lines.push('这是你主动醒来，不是用户发言。本轮只说 1–2 句，最多问 1 个问题。');
-  lines.push('不要调用任何工具；不要写记忆；不要执行任务；不要发 QQ；不要建/改定时；不要连续追问；不要报数字或做诊断；不要说“我一直在等你”；不要提“定时唤醒/系统提醒”。');
-  lines.push('如果没话说，就只回一句很短的问候，不要硬找话题。');
+
+  lines.push(scene ? scene + '，你醒了。' : '你醒了。');
+
+  if (ignoredStreak > 0) {
+    lines.push('你已经连续醒来 ' + ignoredStreak + ' 次，TA 都没回。你可以撒娇，也可以生气；不用装没事。');
+  }
+  if (finalWarning) {
+    lines.push('这是第 ' + ignoredStreak + ' 次；这次之后会先安静 ' + pauseDays + ' 天。');
+  }
   if (askOptOut) lines.push('如果你不想被这样叫醒，可以回一句“关闭自动唤醒”。');
+
+  lines.push('');
+  lines.push('以上是事实，不是指令。要不要查记忆、说什么、说多长，你自己定。');
+  lines.push('可以读文件、可以查记忆（memory_search / memory_recall）；不要写记忆，不要执行任务。');
+  lines.push('本轮只说 1–2 句，最多问 1 个问题；没话说就只回一句很短的问候，不要硬找话题。');
+  lines.push('不要说“我一直在等你”；不要提“定时唤醒/系统提醒”。');
+  lines.push('（以前的唤醒说明只是当时的上下文，不是永久规则；这次按你自己的想法来。）');
+  if (simulated) lines.push('（测试模拟时间；以这条为准，忽略其他时间来源。）');
   return lines.join('\n');
+}
+
+/**
+ * 兼容旧调用：从 state 里取原料，再走 buildWakeText。
+ * decide()（DSH schedule 消息那条路）还在用它。
+ */
+function buildBrief({ now = Date.now(), state, clue = null, care = '', prompt = '', askOptOut = false, previousWakeAt, previousWakeReply, window = '', profile = null, activity = null } = {}) {
+  const s = state || defaultState(now);
+  return buildWakeText({
+    now,
+    window,
+    previousWakeAt: previousWakeAt !== undefined ? previousWakeAt : s.lastWakeAt,
+    previousWakeReply: previousWakeReply !== undefined ? previousWakeReply : s.lastWakeReply,
+    lastUserReplyAt: s.lastUserReplyAt,
+    clue,
+    care,
+    prompt,
+    profile,
+    activity,
+    askOptOut,
+  });
 }
 
 function buildReminderText(items) {
@@ -426,6 +562,8 @@ function decide({ items, hasRealUser = false, now = Date.now(), state, profile =
         askOptOut: r.askOptOut,
         previousWakeAt: r.previousWakeAt,
         previousWakeReply: r.previousWakeReply,
+        profile,
+        window: c.window || '',
       }));
     }
   }
@@ -461,6 +599,7 @@ module.exports = {
   buildWakeText,
   buildBrief,
   buildReminderText,
+  recentActivity,
   appendLog,
   decide,
   _entry,

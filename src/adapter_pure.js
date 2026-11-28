@@ -121,6 +121,7 @@ function composeCommonText({ profile, resident, residentExtra, manualIndex, chai
     ...(inheritance ? ['', String(inheritance).trim()] : []),
     '',
     '公开资料入口：用户问仓库地址、安装、收费、隐私、QQ 接入，或问核星 / 格物 / 某个插件是什么时，先调 memory_support（只读 common/support-kb.md）。',
+    '找原话两条路：要“提过没有”用 memory_search（相关性，散点）；要“当时前后怎么说的”用 memory_recall（连续片段，默认当前会话，不用问 cid）。',
   ].join('\n');
 
   if (head.length >= maxChars) {

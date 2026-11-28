@@ -88,13 +88,18 @@ class Search {
   /**
    * 向量落盘统一走锁：先在锁内重读最新索引，再合并本进程新算出的向量。
    * 这样两个 DSH 同时建索引时，不会后写覆盖先写；embed 期间不占锁。
+   *
+   * keepIds：可选的"存活 id 集合"。传了就把索引里指向已不存在 raw 的条目删掉——
+   * raw 被清理/迁移/删测试数据后，索引不会跟着少，留着就会"搜得到但原文里没有"，
+   * 等于删不干净（实测本机 275 条索引里有 11 条指向已删记录）。
    */
-  _commit(newItems, model, dim, reset = false) {
+  _commit(newItems, model, dim, reset = false, keepIds = null) {
     return withWriteLock(this.dir, () => {
       const base = reset ? { items: [], model: null, dim: 0 } : this._readIndex();
       const map = new Map(base.items.map((x) => [x.id, x]));
       for (const item of newItems) map.set(item.id, item);
-      const items = [...map.values()];
+      let items = [...map.values()];
+      if (keepIds instanceof Set) items = items.filter((x) => keepIds.has(x.id));
       const useModel = model || base.model || 'unknown';
       const useDim = Number(dim || base.dim || (items[0] && items[0].vec.length) || 0);
       if (!useDim) throw new Error('向量维度为空，拒绝写 XVEC');
@@ -161,16 +166,25 @@ class Search {
 
     const known = new Set(idx.items.map((x) => x.id));
     const all = this.store.readRange();
+    const liveIds = new Set(all.filter((r) => r.id).map((r) => r.id));
+    const stale = idx.items.filter((x) => !liveIds.has(x.id)).length;
     const todo = all.filter((r) => r.id && !known.has(r.id));
     if (!todo.length) {
-      // 没有新内容，但顺手把模型名补上（早期索引没记，会导致换模型时无法判断）
+      // 没有新内容，但索引可能有过期条目（raw 被清理/迁移/删测试数据后没跟着删）
+      if (stale && liveIds.size) {
+        try {
+          const merged = this._commit([], model || idx.model || 'unknown', idx.dim, reset, liveIds);
+          return { ok: true, added: 0, pruned: stale, total: merged.items.length, model: merged.model, dim: merged.dim };
+        } catch (e) { /* 清不掉就保持原样，检索仍可用 */ }
+      }
+      // 顺手把模型名补上（早期索引没记，会导致换模型时无法判断）
       if ((!idx.model || idx.model === 'unknown') && model) {
         try {
-          const merged = this._commit([], model, idx.dim, reset);
-          return { ok: true, added: 0, total: merged.items.length, model: merged.model, dim: merged.dim };
+          const merged = this._commit([], model, idx.dim, reset, liveIds);
+          return { ok: true, added: 0, pruned: 0, total: merged.items.length, model: merged.model, dim: merged.dim };
         } catch (e) { /* 保持原样 */ }
       }
-      return { ok: true, added: 0, total: idx.items.length, model: idx.model, dim: idx.dim };
+      return { ok: true, added: 0, pruned: 0, total: idx.items.length, model: idx.model, dim: idx.dim };
     }
 
     let dim = idx.dim;
@@ -184,12 +198,12 @@ class Search {
         if (!dim) dim = vec.length;
       } catch (e) {
         // 失败：把已算出的部分落盘（下次只补剩下的），然后返回降级信息
-        const merged = this._commit(newItems, model || idx.model || 'unknown', dim || idx.dim, reset);
-        return { ok: false, added, total: merged.items.length, model: merged.model, dim: merged.dim, error: 'embed 失败：' + (e.message || e) };
+        const merged = this._commit(newItems, model || idx.model || 'unknown', dim || idx.dim, reset, liveIds);
+        return { ok: false, added, pruned: stale, total: merged.items.length, model: merged.model, dim: merged.dim, error: 'embed 失败：' + (e.message || e) };
       }
     }
-    const merged = this._commit(newItems, model || idx.model || 'unknown', dim || idx.dim, reset);
-    return { ok: true, added, total: merged.items.length, model: merged.model, dim: merged.dim };
+    const merged = this._commit(newItems, model || idx.model || 'unknown', dim || idx.dim, reset, liveIds);
+    return { ok: true, added, pruned: stale, total: merged.items.length, model: merged.model, dim: merged.dim };
   }
 
   /** 取同会话上下文（前 after 条 + 后 before 条），按时间序 */

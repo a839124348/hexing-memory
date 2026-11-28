@@ -4,7 +4,7 @@
  * 只做三件事：
  * - 连/断 OneBot WS
  * - 把 OneBot 事件 normalize 成桥内部消息
- * - 把 reply(target, text) 还原成 OneBot 的 at/reply 段
+ * - 把 reply(target, text) 还原成 OneBot 的 at / face / image 段
  *
  * 不碰 router、不碰会话、不碰记忆。
  */
@@ -12,9 +12,10 @@
 const { QQTransport } = require('./transport');
 const { OneBotClient } = require('./onebot');
 const { normalizeEvent } = require('./normalize');
+const { loadLibrary, buildOutgoing } = require('./stickers');
 
 class OneBotTransport extends QQTransport {
-  constructor({ url, token, logger, clientFactory, normalize } = {}) {
+  constructor({ url, token, logger, clientFactory, normalize, stickerFile, stickerDir } = {}) {
     super({ logger });
     this.url = url || 'ws://127.0.0.1:3001';
     this.token = token || '';
@@ -22,6 +23,8 @@ class OneBotTransport extends QQTransport {
     this.client = null;
     this.clientFactory = clientFactory || ((opts) => new OneBotClient(opts));
     this.normalize = normalize || normalizeEvent;
+    this.stickerFile = stickerFile || '';
+    this.stickerDir = stickerDir || '';
   }
 
   capabilities() {
@@ -93,15 +96,29 @@ class OneBotTransport extends QQTransport {
     if (!this.client) throw new Error('OneBot 未连接');
     const body = String(text || '').trim();
 
+    // 每次发送都读一次库：用户在侧边栏导入/停用后，不用重启 DSH。
+    const lib = this.stickerFile ? loadLibrary(this.stickerFile) : { items: [] };
+    const built = buildOutgoing(body, { lib, dir: this.stickerDir });
+    if (built.warnings.length) {
+      this.log.warn?.(`[onebot] ${built.warnings.join('；')}`);
+    }
+    const segments = built.segments;
+
     if (chat.kind === 'private') {
-      return this.client.sendPrivate(chat.userId, [{ type: 'text', data: { text: body } }]);
+      return this.client.sendPrivate(chat.userId, segments.length
+        ? segments
+        : [{ type: 'text', data: { text: body } }]);
     }
 
     const message = [];
     if (opts.mentionSender && chat.userId) {
       message.push({ type: 'at', data: { qq: String(chat.userId) } });
     }
-    if (body) message.push({ type: 'text', data: { text: body } });
+    if (!segments.length && body) {
+      message.push({ type: 'text', data: { text: body } });
+    } else {
+      message.push(...segments);
+    }
     return this.client.sendGroup(chat.groupId, message);
   }
 }

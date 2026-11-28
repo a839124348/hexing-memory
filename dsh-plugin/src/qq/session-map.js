@@ -36,8 +36,10 @@ export class QQSessionMap {
   }
 
   /** 同一 chatKey 串行，避免 create/resume 并发 */
-  deliver({ chatKey, chat, text, title, sessionId, createIfMissing = true }) {
-    const run = () => this._deliver(chatKey, chat, text, title, sessionId, createIfMissing);
+  deliver({ chatKey, chat, text, title, sessionId, createIfMissing = true, hint = '' }) {
+    // 只在本次桥接第一次投递时带 hint（例如图片表情名字），不每轮刷。
+    const firstForBridge = !this.entries.has(chatKey);
+    const run = () => this._deliver(chatKey, chat, text, title, sessionId, createIfMissing, hint, firstForBridge);
     const prev = this.inflight.get(chatKey) || Promise.resolve();
     const cur = prev.then(run, run);
     this.inflight.set(chatKey, cur);
@@ -46,7 +48,7 @@ export class QQSessionMap {
     });
   }
 
-  async _deliver(chatKey, chat, text, title, boundSessionId, createIfMissing = true) {
+  async _deliver(chatKey, chat, text, title, boundSessionId, createIfMissing = true, hint = '', firstForBridge = false) {
     let entry = this.entries.get(chatKey);
     const sessionId = boundSessionId || this.makeSessionId(chatKey);
     let agent = (entry && entry.sessionId === sessionId ? entry.agent : null)
@@ -151,13 +153,14 @@ export class QQSessionMap {
       }
     }
 
+    const outgoing = (firstForBridge && hint) ? hint + '\n\n' + text : text;
     const message = this.makeUserMessage({
-      content: [{ type: 'text', text }],
+      content: [{ type: 'text', text: outgoing }],
       // DSH session format v4 拒绝旧的 kind:'plugin' 包装；这里用插件自己的
       // producer kind，既满足 v4，也让记忆插件能按来源识别这条消息。
       source: { kind: this.pluginName },
     });
-    this.log.info?.(`[qq] followup ${chatKey}（session=${agent.session?.id || '?'}）：${String(text).slice(0, 60)}`);
+    this.log.info?.(`[qq] followup ${chatKey}（session=${agent.session?.id || '?'}）：${String(outgoing).slice(0, 60)}`);
     try {
       agent.followup(message);
       this.log.info?.(`[qq] agent 状态：${agent.status || '?'}`);

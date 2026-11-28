@@ -123,6 +123,19 @@ class ChainSearch {
     return { ok: true, added, total: out.items.length, model: out.model, dim: out.dim };
   }
 
+  _result(it, extra = {}) {
+    const full = this.chainStore.get(it.chain);
+    const node = full && Array.isArray(full.nodes) ? full.nodes[it.index] : null;
+    return {
+      id: it.id, chain: it.chain, nodeIndex: it.index, nodeCount: it.nodeCount,
+      t: it.t, who: it.who, type: it.type, text: it.text,
+      ...(Array.isArray(node && node.refs) && node.refs.length ? { refs: node.refs } : {}),
+      ...(node && node.refsTotal ? { refsTotal: node.refsTotal } : {}),
+      ...(node && node.projectDir ? { projectDir: node.projectDir } : {}),
+      ...extra,
+    };
+  }
+
   /** 链节点检索；chain 传了就只搜这条链 */
   async query(q, opt = {}) {
     const limit = Math.max(1, Math.min(50, Number(opt.limit) || 5));
@@ -137,9 +150,7 @@ class ChainSearch {
         return {
           ok: true, mode: 'vector', degraded: false, model: idx.model,
           count: scored.length,
-          results: scored.map(({ it, score }) => ({
-            id: it.id, chain: it.chain, nodeIndex: it.index, nodeCount: it.nodeCount,
-            t: it.t, who: it.who, type: it.type, text: it.text,
+          results: scored.map(({ it, score }) => this._result(it, {
             score: Number(score.toFixed(4)), layer: 'chain', match: 'vector',
           })),
         };
@@ -161,9 +172,7 @@ class ChainSearch {
       ok: true, mode: 'keyword', degraded: true,
       degradedReason: items.length ? 'embed 不可用，已降级关键词' : '链索引为空，已降级关键词',
       model: idx.model, count: Math.min(limit, scored.length),
-      results: scored.slice(0, limit).map(({ it, score }) => ({
-        id: it.id, chain: it.chain, nodeIndex: it.index, nodeCount: it.nodeCount,
-        t: it.t, who: it.who, type: it.type, text: it.text,
+      results: scored.slice(0, limit).map(({ it, score }) => this._result(it, {
         score: Number((score / 10).toFixed(4)), layer: 'chain', match: 'keyword',
       })),
     };

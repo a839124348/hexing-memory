@@ -60,10 +60,16 @@ function createTransport(cfg = {}, logger, opts = {}) {
   const name = String(cfg.transport || 'onebot').toLowerCase();
   if (name === 'onebot') {
     const { OneBotTransport } = require('./onebot-transport');
+    const qqRoot = opts.qqRoot ? String(opts.qqRoot) : '';
     return new OneBotTransport({
       ...(cfg.onebot || {}),
       ownerId: cfg.ownerId,
       logger,
+      // 图片表情库：用户从侧边栏导入，出站时按名字换成 image 段。
+      ...(qqRoot ? {
+        stickerFile: require('node:path').join(qqRoot, 'stickers.json'),
+        stickerDir: require('node:path').join(qqRoot, 'stickers'),
+      } : {}),
     });
   }
   if (name === 'official') {

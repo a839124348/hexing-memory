@@ -44,3 +44,9 @@ vector/onnx/.ready
 # 模型走 GitHub Release 附件，不进主仓库
 vector/onnx/model.onnx
 vector/onnx/*.onnx.data
+
+# 本地视频工作区（Remotion 源/生成物，体积大）
+video/
+
+# 本地对话种子（含真实项目路径/聊天记录）
+dsh-plugin/src/seed-dialog.json
