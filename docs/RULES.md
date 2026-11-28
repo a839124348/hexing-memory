@@ -642,6 +642,8 @@ memory_onboarding action=voice text="<整页 Markdown>" core="<常驻核心，�
 
 **先诊断，再备份，最后只做最小改动。**
 
+> 完整故障手册见 [维护手册.md](维护手册.md)；本地自检先跑 `node tools/health-check.js`（默认只读，加 `--write` 才写 `common/health.json`）。
+
 0. **判定类型**：开发机先跑 `node test/selfcheck.js`（只读，不动数据）；用户反馈先跑 `node tools/diagnose.js`（只出统计，不含记忆原文），再按类型分：显示问题（3099/3D）→ 检索问题（`degraded`/召回）→ 链问题（`memory_chain action=audit` 看孤儿/重复/待补头）→ 注入问题（`memory_common` 为空）→ 写入问题（草稿不动）。
 1. **停 DSH**：涉及写文件、删索引、改链，一律先停；只读诊断可以不停。
 2. **整目录备份**：复制 `%APPDATA%/dsh-memory` 到 `_backup/`，确认备份可读再动手。

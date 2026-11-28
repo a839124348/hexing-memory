@@ -27,6 +27,17 @@
 
 如果网络打不开 GitHub：下载 Release 里的 `hexing-memory-v0.4.7-full.zip`（已含两个向量模型），解压后把文件夹路径发给 DSH，还是同一句话。
 
+## 维护
+
+遇到链网、索引、草稿、锁或更新问题，先让 DSH 读 [docs/维护手册.md](docs/维护手册.md)：
+
+```sh
+node tools/health-check.js           # 只读自检
+node tools/health-check.js --write   # 写 common/health.json，不改记忆
+```
+
+修复前必须备份；写链/迁移必须 dry-run + 确认。
+
 ## 它能做什么
 
 - **实时跨会话**：A 会话说的话，B 会话几秒内能查到。
