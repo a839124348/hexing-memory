@@ -17,6 +17,8 @@ const path = require('path');
 const { ChainStore } = require('../src/chain');
 const { readResidentSpecFrom } = require('../src/adapter_pure');
 
+const SELF_VERSION = '0.1.0';
+
 const ROOTS = new Set(['身份', '项目', '学习', '关系', '避坑', '存储', '想法', '日常', '约定链']);
 
 function argValue(name) {
@@ -206,6 +208,34 @@ function checkRules() {
   return { residentChars: block.length };
 }
 
+function checkSelf() {
+  const root = path.join(__dirname, '..');
+  const core = {
+    chainModule: typeof ChainStore === 'function',
+    residentParser: typeof readResidentSpecFrom === 'function',
+    reportSchema: true,
+  };
+  const layout = {
+    manual: fs.existsSync(path.join(root, 'docs', '维护手册.md')),
+    privacy: fs.existsSync(path.join(root, 'PRIVACY.md')),
+    pluginEntry: fs.existsSync(path.join(root, 'dsh-plugin', 'src', 'index.ts')),
+  };
+  const failedCore = Object.entries(core).filter(([, ok]) => !ok).map(([name]) => name);
+  const missingLayout = Object.entries(layout).filter(([, ok]) => !ok).map(([name]) => name);
+  if (failedCore.length) {
+    add('self_check_failed', 'error', 'self', '检查器自检失败：' + failedCore.join('、'), { failed: failedCore });
+  }
+  if (missingLayout.length) {
+    add('self_layout_missing', 'info', 'self', '维护文件不完整：' + missingLayout.join('、'), { missing: missingLayout });
+  }
+  return {
+    version: SELF_VERSION,
+    mode: WRITE ? 'write' : 'read-only',
+    ok: failedCore.length === 0,
+    checks: { ...core, ...layout },
+  };
+}
+
 function main() {
   const started = Date.now();
   let writable = true;
@@ -224,6 +254,7 @@ function main() {
   const refine = fs.existsSync(DATA_ROOT) ? checkRefine() : { runs: 0, dead: 0, llmPending: 0 };
   const lock = fs.existsSync(DATA_ROOT) ? checkLock() : { active: false };
   const rules = checkRules();
+  const self = checkSelf();
 
   const errors = issues.filter((x) => x.severity === 'error').length;
   const warns = issues.filter((x) => x.severity === 'warn').length;
@@ -232,6 +263,7 @@ function main() {
     checkedAt: new Date().toISOString(),
     durationMs: Date.now() - started,
     dataRoot: DATA_ROOT,
+    self,
     ok: errors === 0,
     summary: { errors, warnings: warns, issues: issues.length },
     stats: { raw, index, chains: chain, draft, refine, lock, rules },
@@ -246,6 +278,7 @@ function main() {
     fs.appendFileSync(path.join(common, 'health-log.jsonl'), JSON.stringify({
       checkedAt: report.checkedAt,
       ok: report.ok,
+      self: report.self,
       summary: report.summary,
       codes: issues.map((x) => x.code),
     }) + '\n', 'utf8');
