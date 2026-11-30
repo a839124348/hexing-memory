@@ -147,7 +147,7 @@
           <button id="breezeKeySave" type="button">保存</button>
           <button id="breezeKeyClear" type="button">清除</button>
         </div>
-        <div class="field-hint">保存到数据目录的 <code>breeze-key.txt</code>；只写本机，不会回传页面。保存后立即生效。</div>
+        <div class="field-hint">粘贴后点「保存」或按 Enter；写到数据目录的 <code>breeze-key.txt</code>，只写本机，不会回传页面。保存后立即生效。</div>
       </div>
 
       <div class="field">
@@ -417,6 +417,15 @@
   });
   $('breezeKeySave').onclick = saveBreezeKey;
   $('breezeKeyClear').onclick = clearBreezeKey;
+  $('breezeKey').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); saveBreezeKey(); }
+  });
+  $('breezeKey').addEventListener('change', () => {
+    if ($('breezeKey').value.trim()) saveBreezeKey();
+  });
+  $('breezeKey').addEventListener('paste', () => {
+    setTimeout(() => { if ($('breezeKey').value.trim()) saveBreezeKey(); }, 150);
+  });
   $('previewBtn').onclick = () => {
     const text = $('previewText').value.trim();
     if (!text) { setStatus('先写一句试听文本', true); return; }
