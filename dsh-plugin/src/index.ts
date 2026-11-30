@@ -31,7 +31,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const APP_NAME = '核星记忆'
 const APP_NAME_EN = 'Hexing Memory'
 // 版本号单一来源：dsh-plugin/package.json；读不到再退回常量
-let APP_VERSION = '0.7.3'
+let APP_VERSION = '0.7.4'
 try {
   const pkg = require(path.join(__dirname, '..', 'package.json'))
   if (pkg && pkg.version) APP_VERSION = String(pkg.version)
@@ -53,19 +53,21 @@ const CORE_DIR = process.env.MEMORY_CORE || path.join(__dirname, '..', '..', 'sr
 
 // 注入标记：用来判断上下文里是否已有常识层
 const COMMON_MARK = '<!-- memory-system:common -->'
-const VOICE_MARK = '<!-- voice-mode:auto:v5 -->'
-const VOICE_TOOL_MARK = '<!-- voice-mode:tool:v2 -->'
+const VOICE_MARK = '<!-- voice-mode:auto:v6 -->'
+const VOICE_TOOL_MARK = '<!-- voice-mode:tool:v3 -->'
 const VOICE_INSTRUCTION = VOICE_MARK + `
 本会话开启了语音朗读。语音只朗读角色真正说出口的台词，所以请把台词统一放进中文引号“...”里；
 旁白、动作、场景、括号说明、工具结果、系统内容都不要放进引号。没有引号的内容不会被朗读。
 每轮回复最后另起一行写一条隐藏表演提示，用正文同语言写一段“导演式”表演指令，不要只写“温柔/害羞”这种标签。
 写法：先定整体状态（处境、意图、情绪强度），再拆成能听见的发声细节：呼吸、字句间的短促发声、声线、语速/断续、音调起伏、结尾落点。
+保持“请以……的状态演绎提供的文本。配音要求：呼吸……；字句间……；声线……；语速……；音调……；结尾……。”的句式。
+同一场景的连续台词只替换关键词和程度词，保留句式、顺序和连接词；不要整段重写成另一套模板。
 不要写互相矛盾的方向，不要承诺精确时长，不要写年龄、口音或换音色。控制在 1000 字以内。
 示例：<!-- voice: 请以刚睡醒、还带着困意又想强撑清醒的状态演绎提供的文本。配音要求：呼吸轻而慢，字句间偶尔停半拍；声线有点沙哑，尾音发虚；语速偏慢，句子之间有没完全清醒的停顿；音调低而平，结尾轻轻放软，像还没完全醒透。 -->
 这条提示不会朗读，也不要放进引号；没有特别情绪时写“自然，平稳”。`
 const VOICE_TOOL_INSTRUCTION = VOICE_TOOL_MARK + `
 本会话开启了语音工具模式。需要让角色真正出声时，调用 voice_speak 工具：
-text 只放台词；instructions 用正文同语言写一段导演式表演指令：先定整体状态（处境、意图、情绪强度），再拆呼吸、字句间的短促发声、声线、语速/断续、音调起伏、结尾落点。不要只写“温柔/害羞”这种标签。
+text 只放台词；instructions 用正文同语言写一段导演式表演指令：先定整体状态（处境、意图、情绪强度），再拆呼吸、字句间的短促发声、声线、语速/断续、音调起伏、结尾落点。保持“请以……的状态演绎提供的文本。配音要求：呼吸……；字句间……；声线……；语速……；音调……；结尾……。”的句式。不要只写“温柔/害羞”这种标签。同一场景只替换关键词和程度词，保留句式、顺序和连接词；不要整段重写。
 旁白、动作、场景、括号说明不要传给 text。
 不需要出声时不要调用；语音不会自动朗读没有经过 voice_speak 的内容。`
 
@@ -1903,7 +1905,7 @@ export function apply(ctx: Context) {
   // ── 语音工具模式：模型明确调用才合成，不再自动朗读每一句 ──
   ctx.tools.register(defineTool({
     name: 'voice_speak',
-    description: '语音朗读：只把角色真正说出口的台词交给 TTS。需要出声时才调用；text 只放台词，不要放旁白、动作、场景或括号说明；instructions 写导演式表演指令：先定整体状态，再写呼吸、字句发声、声线、语速断续、音调起伏和结尾语气。不需要出声时不要调用。',
+    description: '语音朗读：只把角色真正说出口的台词交给 TTS。需要出声时才调用；text 只放台词，不要放旁白、动作、场景或括号说明；instructions 写导演式表演指令：先定整体状态，再写呼吸、字句发声、声线、语速断续、音调起伏和结尾语气；同一场景只换关键词，保持句式稳定。不需要出声时不要调用。',
     parameters: {
       text: { type: 'string', required: true, description: '只含角色说出口的台词，不要带旁白/动作/场景' },
       instructions: { type: 'string', description: '可选：导演式表演指令。先定整体状态，再写呼吸、字句发声、声线、语速断续、音调起伏和结尾落点。例如“请以刚睡醒、还带着困意又想强撑清醒的状态演绎提供的文本。配音要求：呼吸轻而慢；声线有点沙哑；语速偏慢；音调低而平，结尾轻轻放软。”' },
