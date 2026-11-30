@@ -54,6 +54,19 @@ ok('没有语气提示时 instruction 为空', () => {
   assert.equal(out.instruction, '');
 });
 
+ok('模型没写提示时，从“刚睡醒”场景兜底', () => {
+  const text = '我迷迷糊糊应了一声，眼睛还没完全睁开。\n“在呢……这么早？”';
+  const out = extractVoice(text);
+  assert.equal(out.speech, '在呢……这么早？');
+  assert.ok(out.instruction.includes('刚睡醒'), out.instruction);
+});
+
+ok('模型写了提示时优先用提示', () => {
+  const text = '（她刚睡醒）\n“早。”\n<!-- voice: 压抑着怒气，语气冷 -->';
+  const out = extractVoice(text);
+  assert.equal(out.instruction, '压抑着怒气，语气冷');
+});
+
 ok('最多 2000 字', () => {
   const text = '“' + '啊'.repeat(3000) + '”';
   assert.equal(extractSpeech(text).length, 2000);

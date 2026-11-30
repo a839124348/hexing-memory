@@ -71,6 +71,21 @@ function splitVoiceCue(text) {
   return { text: cleaned, instruction }
 }
 
+/** 模型没写语气提示时，从场景/动作里兜底推断。只做明显场景，不硬猜。 */
+function inferInstruction(text) {
+  const s = String(text || '')
+  const cues = []
+  const add = (re, cue) => { if (re.test(s)) cues.push(cue) }
+  add(/刚醒|睡醒|迷迷糊糊|困|打哈欠|睁不开|没睡醒/, '刚睡醒，声音沙哑，语速慢，带困意')
+  add(/哽咽|哭|泪|抽泣|鼻音/, '带哭腔，声音发颤')
+  add(/生气|发怒|怒|咬牙|压着/, '压着怒气，语气冷')
+  add(/笑|笑意|弯了弯|轻笑/, '带笑意，语气轻松')
+  add(/低声|轻声|悄悄|耳语/, '低声，轻柔')
+  add(/急|喘|跑|慌/, '语速偏快，带喘息')
+  add(/累|疲惫|叹气/, '疲惫，语速慢')
+  return cues.slice(0, 2).join('，')
+}
+
 /**
  * @param {string} text AI 最终回复
  * @returns {{speech:string, instruction:string}} 台词 + 这轮语气提示
@@ -79,8 +94,8 @@ function extractVoice(text) {
   const split = splitVoiceCue(text)
   return {
     speech: extractSpeech(split.text),
-    instruction: split.instruction,
+    instruction: split.instruction || inferInstruction(split.text),
   }
 }
 
-module.exports = { extractSpeech, extractVoice, splitVoiceCue, cleanSpeech, stripCode }
+module.exports = { extractSpeech, extractVoice, splitVoiceCue, inferInstruction, cleanSpeech, stripCode }
