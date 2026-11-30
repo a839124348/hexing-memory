@@ -25,7 +25,7 @@ process.env.USERPROFILE = fakeHome;
 process.env.HOME = fakeHome;
 
 const { _test } = require('../dsh-plugin/src/voice_api.cjs');
-const { readState, writeState, ttsAudio, chunkText, statePath, readyOf, sessionVoiceEnabled, setSessionVoice, writeVoiceOut, lastOut } = _test;
+const { readState, writeState, ttsAudio, chunkText, statePath, readyOf, sessionVoiceMode, sessionVoiceEnabled, setSessionVoice, setSessionVoiceMode, writeVoiceOut, lastOut } = _test;
 
 let pass = 0;
 let fail = 0;
@@ -237,8 +237,19 @@ function writeKeys({ deepseek, breeze }) {
     assert.equal(sessionVoiceEnabled(root, 'session-x'), false);
     setSessionVoice(root, 'dsh:session-x', true);
     assert.equal(sessionVoiceEnabled(root, 'session-x'), true);
+    assert.equal(sessionVoiceMode(root, 'session-x'), 'auto');
     setSessionVoice(root, 'session-x', false);
     assert.equal(sessionVoiceEnabled(root, 'dsh:session-x'), false);
+  });
+
+  await ok('会话语音三档：off / auto / tool', async () => {
+    setSessionVoiceMode(root, 'session-mode', 'tool');
+    assert.equal(sessionVoiceMode(root, 'session-mode'), 'tool');
+    assert.equal(sessionVoiceEnabled(root, 'session-mode'), true);
+    setSessionVoiceMode(root, 'session-mode', 'auto');
+    assert.equal(sessionVoiceMode(root, 'session-mode'), 'auto');
+    setSessionVoiceMode(root, 'session-mode', 'off');
+    assert.equal(sessionVoiceMode(root, 'session-mode'), 'off');
   });
 
   // —— 路由层：页面依赖的字段和回落头必须真的出去 ——

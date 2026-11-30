@@ -31,9 +31,10 @@
     if (timer) { clearInterval(timer); timer = null; }
   };
   const applyState = (j) => {
-    enabled = !!j.enabled;
+    const mode = j.mode || (j.enabled ? 'auto' : 'off');
+    enabled = mode !== 'off';
     if (enabled) lastId = j.lastId || lastId;
-    post('voice-session-state', { enabled, lastId, provider: j.provider || '', fallback: !!j.fallback });
+    post('voice-session-state', { enabled, mode, lastId, provider: j.provider || '', fallback: !!j.fallback });
     if (enabled) start(); else stop();
   };
   async function poll() {
@@ -51,12 +52,12 @@
     } catch (_) { /* 下一轮再试 */ }
     finally { polling = false; }
   }
-  async function toggle(next) {
+  async function setMode(mode) {
     try {
       const j = await json('/api/voice/session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session, enabled: !!next }),
+        body: JSON.stringify({ session, mode }),
       });
       applyState(j);
     } catch (e) {
@@ -68,7 +69,8 @@
     if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(String(event.origin || ''))) return;
     const data = event.data;
     if (!data || typeof data !== 'object') return;
-    if (data.type === 'voice-session-toggle') toggle(!!data.enabled);
+    if (data.type === 'voice-session-mode') setMode(data.mode);
+    if (data.type === 'voice-session-toggle') setMode(data.enabled ? 'auto' : 'off');
   });
   (async () => {
     if (!session) { post('voice-session-state', { enabled: false, error: '缺少 session' }); return; }

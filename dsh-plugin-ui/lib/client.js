@@ -292,7 +292,8 @@ window.__ModuleLoader__.load({
 
     function VoiceSessionToggle(props) {
       const sessionId = String((props && props.sessionId) || "");
-      const [enabled, setEnabled] = React.useState(false);
+      const [mode, setMode] = React.useState("off");
+      const enabled = mode !== "off";
       const [phase, setPhase] = React.useState("loading");
       const [message, setMessage] = React.useState("");
       const [pendingAudio, setPendingAudio] = React.useState("");
@@ -322,7 +323,7 @@ window.__ModuleLoader__.load({
           const data = event.data;
           if (!data || data.session !== sessionId) return;
           if (data.type === "voice-session-state") {
-            setEnabled(!!data.enabled);
+            setMode(data.mode === "tool" ? "tool" : (data.mode === "auto" || data.enabled ? "auto" : "off"));
             setPhase("ready");
             setMessage(data.error ? String(data.error) : "");
             if (data.provider) setProvider(String(data.provider));
@@ -365,10 +366,11 @@ window.__ModuleLoader__.load({
           setMessage("语音桥接还没加载好");
           return;
         }
-        const next = !enabled;
-        setEnabled(next);
+        const order = ["off", "auto", "tool"];
+        const next = order[(order.indexOf(mode) + 1) % order.length];
+        setMode(next);
         setMessage("");
-        win.postMessage({ type: "voice-session-toggle", enabled: next }, JIANDU_API);
+        win.postMessage({ type: "voice-session-mode", mode: next }, JIANDU_API);
       };
 
       const frame = React.createElement("iframe", {
@@ -390,15 +392,18 @@ window.__ModuleLoader__.load({
       });
 
       const providerLabel = provider === "breeze" ? "Breeze" : (provider === "deepseek" ? "DeepSeek" : "");
-      const label = "语音 " + (enabled ? "开" : "关")
+      const modeLabel = mode === "auto" ? "自动" : (mode === "tool" ? "工具" : "关");
+      const label = "语音 " + modeLabel
         + (enabled && providerLabel ? " · " + providerLabel + (fallback ? " 回落" : "") : "");
 
       const button = React.createElement("button", {
         type: "button",
         onClick: toggle,
         title: message || (fallback
-          ? "Breeze 失败，已回落 DeepSeek；只读模型引号里的台词"
-          : "本会话语音朗读：只读模型引号里的台词"),
+          ? "Breeze 失败，已回落 DeepSeek；点击切换：关 / 自动朗读 / 模型工具"
+          : (mode === "tool"
+            ? "语音工具模式：模型调用 voice_speak 才出声；点击切换模式"
+            : "语音朗读：自动读引号里的台词；点击切换：关 / 自动 / 工具")),
         style: {
           display: "inline-flex",
           alignItems: "center",

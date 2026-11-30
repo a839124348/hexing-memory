@@ -108,20 +108,31 @@ function writeSessions(root, sessions) {
 }
 
 /** 这个会话是否开启语音朗读。 */
-function sessionVoiceEnabled(root, sid) {
+function sessionVoiceMode(root, sid) {
   const key = sessionKey(sid)
-  if (!key) return false
+  if (!key) return 'off'
   const row = readSessions(root)[key]
-  return !!(row && row.enabled)
+  if (!row) return 'off'
+  if (row.mode === 'auto' || row.mode === 'tool' || row.mode === 'off') return row.mode
+  return row.enabled ? 'auto' : 'off'
+}
+
+function sessionVoiceEnabled(root, sid) {
+  return sessionVoiceMode(root, sid) !== 'off'
+}
+
+function setSessionVoiceMode(root, sid, mode) {
+  const key = sessionKey(sid)
+  if (!key) throw new Error('缺少 session')
+  const next = mode === 'tool' ? 'tool' : (mode === 'auto' ? 'auto' : 'off')
+  const sessions = readSessions(root)
+  sessions[key] = { mode: next, enabled: next !== 'off', updatedAt: new Date().toISOString() }
+  writeSessions(root, sessions)
+  return sessions[key]
 }
 
 function setSessionVoice(root, sid, enabled) {
-  const key = sessionKey(sid)
-  if (!key) throw new Error('缺少 session')
-  const sessions = readSessions(root)
-  sessions[key] = { enabled: !!enabled, updatedAt: new Date().toISOString() }
-  writeSessions(root, sessions)
-  return sessions[key]
+  return setSessionVoiceMode(root, sid, enabled ? 'auto' : 'off')
 }
 
 function outDir(root, sid) {
@@ -144,8 +155,10 @@ function lastOut(root, sid) {
 
 function sessionVoiceState(root, sid) {
   const last = lastOut(root, sid)
+  const mode = sessionVoiceMode(root, sid)
   return {
-    enabled: sessionVoiceEnabled(root, sid),
+    mode,
+    enabled: mode !== 'off',
     lastId: last ? String(last.id) : '',
     provider: last ? String(last.provider || '') : '',
     fallback: !!(last && last.fallback),
@@ -534,7 +547,8 @@ async function handle(req, res, url, app, rootArg) {
         const body = await readBody(req)
         const bodySid = String((body && body.session) || sid || '').trim()
         if (!bodySid) throw new Error('缺少 session')
-        setSessionVoice(root, bodySid, !!(body && body.enabled))
+        const mode = (body && body.mode) || ((body && body.enabled) ? 'auto' : 'off')
+        setSessionVoiceMode(root, bodySid, mode)
         sendJson(res, 200, { ok: true, ...sessionVoiceState(root, bodySid) })
       } catch (e) {
         sendJson(res, 400, { ok: false, error: e && e.message ? e.message : String(e) })
@@ -703,5 +717,5 @@ async function handle(req, res, url, app, rootArg) {
 module.exports = {
   handle,
   // 单测用；生产路径只走 handle
-  _test: { readState, writeState, ttsAudio, chunkText, statePath, readyOf, deepseekKey, breezeKey, normalizeBreezeBase, normalizeBreezeModel, saveKeyFile, clearKeyFile, sessionKey, sessionVoiceEnabled, setSessionVoice, sessionVoiceState, writeVoiceOut, lastOut, audioFile },
+  _test: { readState, writeState, ttsAudio, chunkText, statePath, readyOf, deepseekKey, breezeKey, normalizeBreezeBase, normalizeBreezeModel, saveKeyFile, clearKeyFile, sessionKey, sessionVoiceMode, sessionVoiceEnabled, setSessionVoice, setSessionVoiceMode, sessionVoiceState, writeVoiceOut, lastOut, audioFile },
 }

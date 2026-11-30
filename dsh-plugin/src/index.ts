@@ -31,7 +31,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const APP_NAME = '核星记忆'
 const APP_NAME_EN = 'Hexing Memory'
 // 版本号单一来源：dsh-plugin/package.json；读不到再退回常量
-let APP_VERSION = '0.6.2'
+let APP_VERSION = '0.7.0'
 try {
   const pkg = require(path.join(__dirname, '..', 'package.json'))
   if (pkg && pkg.version) APP_VERSION = String(pkg.version)
@@ -53,7 +53,8 @@ const CORE_DIR = process.env.MEMORY_CORE || path.join(__dirname, '..', '..', 'sr
 
 // 注入标记：用来判断上下文里是否已有常识层
 const COMMON_MARK = '<!-- memory-system:common -->'
-const VOICE_MARK = '<!-- voice-mode:header:v3 -->'
+const VOICE_MARK = '<!-- voice-mode:auto:v4 -->'
+const VOICE_TOOL_MARK = '<!-- voice-mode:tool:v1 -->'
 const VOICE_INSTRUCTION = VOICE_MARK + `
 本会话开启了语音朗读。语音只朗读角色真正说出口的台词，所以请把台词统一放进中文引号“...”里；
 旁白、动作、场景、括号说明、工具结果、系统内容都不要放进引号。没有引号的内容不会被朗读。
@@ -62,6 +63,11 @@ const VOICE_INSTRUCTION = VOICE_MARK + `
 例如：<!-- voice: 轻声说，像是不好意思让他听清，带着一点害羞和迟疑，语速偏慢，句尾放轻 -->
 或者：<!-- voice: 刚睡醒，声音有点哑，语速慢，带着没完全清醒的困意，句子之间留一点停顿 -->
 这条提示不会朗读，也不要放进引号；没有特别情绪时写“自然，平稳”。`
+const VOICE_TOOL_INSTRUCTION = VOICE_TOOL_MARK + `
+本会话开启了语音工具模式。需要让角色真正出声时，调用 voice_speak 工具：
+text 只放台词；instructions 用自然语言写这轮表演方式，包含处境、意图、情绪强度、语速停顿、
+身体或声音状态中的 2-3 项。旁白、动作、场景、括号说明不要传给 text。
+不需要出声时不要调用；语音不会自动朗读没有经过 voice_speak 的内容。`
 
 // 群聊策略（2026-11-24 定）：
 // - 群聊是水文，内容不进主记忆；压缩可全丢。
@@ -1480,10 +1486,6 @@ function historyHasCommon(agent: any): boolean {
   return historyHasMark(agent, COMMON_MARK)
 }
 
-function historyHasVoice(agent: any): boolean {
-  return historyHasMark(agent, VOICE_MARK)
-}
-
 /** 从消息 content 里取纯文本 */
 function textOf(msg: any): string {
   const c = msg && msg.content
@@ -1897,6 +1899,60 @@ export function apply(ctx: Context) {
       when: (c: any) => toolGroupOpen(c && c.agent, 'memory-admin'),
     })
   }
+
+  // ── 语音工具模式：模型明确调用才合成，不再自动朗读每一句 ──
+  ctx.tools.register(defineTool({
+    name: 'voice_speak',
+    description: '语音朗读：只把角色真正说出口的台词交给 TTS。需要出声时才调用；text 只放台词，不要放旁白、动作、场景或括号说明；instructions 写这轮表演方式（处境、意图、情绪强度、语速停顿、声音状态中的 2-3 项）。不需要出声时不要调用。',
+    parameters: {
+      text: { type: 'string', required: true, description: '只含角色说出口的台词，不要带旁白/动作/场景' },
+      instructions: { type: 'string', description: '可选：这轮台词的表演指令，例如“轻声说，像是不好意思让他听清，带着一点害羞和迟疑，语速偏慢，句尾放轻”' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value, null, 1) }],
+    },
+    async execute(args: any, exec: any) {
+      const sid = agentSidOf(exec && exec.agent)
+      if (!sid) throw new Error('语音工具需要会话身份')
+      let text = String((args && args.text) || '').trim()
+      if (!text) throw new Error('text 不能为空')
+      if (text.length > 2000) text = text.slice(0, 2000)
+      const voice = require(path.join(__dirname, 'voice_api.cjs'))
+      const st = voice._test.readState(DATA_ROOT)
+      if (!st.enabled) throw new Error('语音合成总开关未开启')
+      const out = await voice._test.ttsAudio(text, st, DATA_ROOT, {
+        instructions: String((args && args.instructions) || ''),
+      })
+      const id = 'tool-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
+      const meta = voice._test.writeVoiceOut(DATA_ROOT, sid, id, out.buf, out.mime, text, out.provider, {
+        fallback: !!out.fallback,
+        note: out.note || '',
+      })
+      return {
+        ok: true,
+        provider: out.provider,
+        fallback: !!out.fallback,
+        note: out.note || '',
+        file: meta.file,
+        chars: text.length,
+      }
+    },
+  }), {
+    when: (c: any) => {
+      try {
+        const sid = agentSidOf(c && c.agent)
+        if (!sid) return false
+        const voice = require(path.join(__dirname, 'voice_api.cjs'))
+        const st = voice._test.readState(DATA_ROOT)
+        return !!st.enabled
+          && voice._test.sessionVoiceMode(DATA_ROOT, sid) === 'tool'
+          && voice._test.readyOf(st, DATA_ROOT)
+      } catch (e) {
+        return false
+      }
+    },
+  })
 
   registerTool(defineTool({
     name: 'toolbox',
@@ -3475,7 +3531,7 @@ export function apply(ctx: Context) {
       const speechCore = require(path.join(CORE_DIR, 'voice-speech.js'))
       const st = voice._test.readState(DATA_ROOT)
       if (!st || !st.enabled) return
-      if (!voice._test.sessionVoiceEnabled(DATA_ROOT, cid)) return
+      if (voice._test.sessionVoiceMode(DATA_ROOT, cid) !== 'auto') return
       const parsed = speechCore.extractVoice(text)
       if (!parsed.speech) return
       const out = await voice._test.ttsAudio(parsed.speech, st, DATA_ROOT,
@@ -3839,18 +3895,20 @@ export function apply(ctx: Context) {
         }
       }
 
-      // 会话语音：只在开启时注入一次台词格式说明。
-      // 语音只读引号里的内容，所以模型需要知道「说出口的话放引号」。
+      // 会话语音：自动模式注入台词格式；工具模式注入 voice_speak 用法。
       try {
         const voice = require(path.join(__dirname, 'voice_api.cjs'))
-        if (agentSid && voice._test.sessionVoiceEnabled(DATA_ROOT, agentSid)) {
-          const hasVoice = outList.some((m: any) => textOf(m).includes(VOICE_MARK)) || historyHasVoice(agent)
+        const mode = agentSid ? voice._test.sessionVoiceMode(DATA_ROOT, agentSid) : 'off'
+        if (mode === 'auto' || mode === 'tool') {
+          const mark = mode === 'tool' ? VOICE_TOOL_MARK : VOICE_MARK
+          const text = mode === 'tool' ? VOICE_TOOL_INSTRUCTION : VOICE_INSTRUCTION
+          const hasVoice = outList.some((m: any) => textOf(m).includes(mark)) || historyHasMark(agent, mark)
           if (!hasVoice) {
             outList = [{
               role: 'user',
               id: 'voice-mode-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
-              content: [{ type: 'text', text: VOICE_INSTRUCTION }],
-              source: { kind: 'voice-mode', form: 'notice', summary: '语音朗读模式' },
+              content: [{ type: 'text', text }],
+              source: { kind: 'voice-mode', form: 'notice', summary: mode === 'tool' ? '语音工具模式' : '语音朗读模式' },
             }, ...outList]
           }
         }
