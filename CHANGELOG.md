@@ -5,15 +5,25 @@
 
 > 用户向的星核卖点见 [docs/星核卖点.md](docs/星核卖点.md)；本文件保留技术明细。
 
-## [Unreleased]
+## [0.5.0] - 2026-12-01
 
 ### Added
 
+- **任务模式 P0-P2**：项目档案 `project.md` 功能账本、`task` 工具、task preset、当前功能/下一步注入、每 20 轮检查点、完成一个功能自动开始下一个、全部完成后完成 goal；功能内部的 A1/A2/A3 只进临时计划，不进项目档案。
+- **任务进度页**：DSH 侧边栏「任务进度」和 `/task` 页面，显示最终目标、进度、当前功能、验收状态、临时计划和 goal 轮数。
+- **记忆工具箱**：常驻 `memory_write` / `memory_search` / `memory_recall`，其余低频记忆工具收进 `toolbox` 的 `memory-admin` 分组，按需打开。
+- **简牍（工具结果裁剪）**：独立插件 `extras/dsh-tool-result-trim`，视图层裁剪 tool 结果；插件页有开关，发现新版本会询问，同意后下载完整更新包、备份、替换、失败回滚。
+- **本地体检与结构快照**：`/api/health`、`/api/snapshot`、总览页「本地体检」、`tools/health-check.js`、`tools/snapshot.js`；只读检查、显式保存、修复前后结构对比。
 - **链节点来源 `refs`**：`append` / `upsertDay` 接受 `refs`（也兼容 `rawIds`），去重后写进节点，最多 200 条；104 条一轮的段压缩可完整放下，超限记 refsTotal/refsTruncated；合并时取并集，方便回溯原文。
 - **链节点检索回传 `refs`**：`ChainSearch.query` 的结果会按 chain/index 回读节点，补上 `refs` / `refsTotal`，检索到链节点后可直接回原文。
 - **`ChainStore.upsertDay(name, node, { day })`**：日常/项目链按天写。同一天只保留一条，新要点并进当天最后一条；合并前 `_backup`，按首行去重，`mergeCount` / `mergedAt` 记录合并次数和时间；跨天仍各一条。星枢通用提炼写「日常」「项目链-*」时调用。
 - **图片表情库**：QQ 接入页右上角新增「图片表情库」，可导入/命名/停用/删除本地图片（png/jpg/gif/webp，≤2MB）。库在 `qq/stickers.json` + `qq/stickers/`；群聊 system 提示和专用私聊首次投递会带名字/标签，模型写 `[sticker:名字]` 时 OneBot 出站转成 image 段。QQ 官方机器人不适用。
 - **OneBot 出站支持 face 段**：回复里的 `[face:14]` / `[face:微笑]` 会转成原生表情段；未知名字留在原文并 warning。
+
+### Changed
+
+- **链头整理进入提炼任务**：`needHeader` / `needRefresh` 的链即使没有新节点，也会把最近节点和整理要求交给模型；每轮最多 8 条。
+- **体检从“只看”变成“可修”**：体检报告带 `repairPlan`，按严重度列出步骤、对应手册小节和 dry-run 示例；写操作固定走“只读检查 → 读手册 → dry-run → 用户确认 → 备份 → 执行 → 回读验收”。
 
 ## [0.4.9] - 2026-11-19
 

@@ -268,6 +268,29 @@ const cs = new ChainStore(TMP);
   check('mergeDays 不存在链拒绝', cs.mergeDays('不存在的项目链').ok === false);
 }
 
+// 17. groupChildren：同项目学习链收进一个父链（只改 parent，节点不动）
+{
+  cs.create('学习', '核星', '学过的东西');
+  cs.create('学习链-GRP-菜谱', '学习', '菜谱');
+  cs.create('学习链-GRP-农场', '学习', '农场');
+  cs.append('学习链-GRP-菜谱', { t: '2026-11-20 10:00', type: 'event', text: '菜谱结论' });
+  cs.append('学习链-GRP-农场', { t: '2026-11-20 11:00', type: 'event', text: '农场结论' });
+  const dry = cs.groupChildren('学习链-GRP', '学习', '学习链-GRP', { dryRun: true });
+  check('group 默认 dry-run 不出链', dry.ok && dry.dryRun === true && dry.count === 2 && !cs.get('学习链-GRP'), JSON.stringify(dry));
+  check('group 计划统计节点', dry.nodes === 2, String(dry.nodes));
+  const r = cs.groupChildren('学习链-GRP', '学习', '学习链-GRP', { dryRun: false, header: 'GRP 学习索引' });
+  check('group 执行成功', r.ok && r.changed === 2, JSON.stringify(r));
+  check('父链已建且带头', cs.get('学习链-GRP')?.header === 'GRP 学习索引');
+  check('子链 parent 改为父链', cs.get('学习链-GRP-菜谱')?.parent === '学习链-GRP' && cs.get('学习链-GRP-农场')?.parent === '学习链-GRP');
+  check('子链节点没丢', cs.get('学习链-GRP-菜谱')?.nodes.length === 1 && cs.get('学习链-GRP-农场')?.nodes.length === 1);
+  check('group 有备份', r.backups.length === 2 && r.backups.every((f) => fs.existsSync(f)), JSON.stringify(r.backups));
+  check('group 不重复执行', cs.groupChildren('学习链-GRP', '学习', '学习链-GRP', { dryRun: true }).count === 0);
+  const tree = cs.tree();
+  const learn = (tree.树 || []).find((x) => x.name === '学习');
+  const grp = (learn?.children || []).find((x) => x.name === '学习链-GRP');
+  check('tree 父链 totalNodes 聚合子链', grp?.totalNodes === 2, JSON.stringify({ group: grp?.totalNodes, learn: learn?.totalNodes }));
+}
+
 console.log('');
 console.log('结果：' + pass + '/' + (pass + fails.length) + ' 通过');
 fs.rmSync(TMP, { recursive: true, force: true });

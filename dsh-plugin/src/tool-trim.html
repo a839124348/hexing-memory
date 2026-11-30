@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工具结果裁剪 · 核星</title>
+<style>
+  :root {
+    --bg: #02040b; --panel: rgba(10, 18, 38, .86); --line: rgba(110, 145, 235, .16);
+    --text: #e8eeff; --muted: #8d9bc0; --teal: #8fe3ce; --gold: #ffd479; --red: #ff9f9f;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font-family: ui-sans-serif, "Microsoft YaHei", sans-serif; }
+  body { min-height: 100vh; display: flex; justify-content: center; padding: 42px 18px; }
+  .card { width: min(680px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
+  .eyebrow { color: var(--muted); font-size: 11px; letter-spacing: .16em; }
+  h1 { margin: 8px 0 6px; font-size: 24px; font-weight: 650; }
+  .sub { color: var(--muted); font-size: 13px; line-height: 1.8; }
+  .row { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
+  .label { font-size: 14px; font-weight: 600; }
+  .hint { color: var(--muted); font-size: 12px; line-height: 1.7; margin-top: 5px; }
+  .switch { position: relative; width: 46px; height: 26px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; inset: 0; background: rgba(110, 145, 235, .25); border: 1px solid var(--line); border-radius: 999px; cursor: pointer; transition: .2s; }
+  .slider::before { content: ""; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px; border-radius: 50%; background: #aab8d8; transition: .2s; }
+  input:checked + .slider { background: rgba(143, 227, 206, .28); border-color: rgba(143, 227, 206, .5); }
+  input:checked + .slider::before { transform: translateX(20px); background: var(--teal); }
+  .status { margin-top: 14px; font-size: 12px; color: var(--muted); }
+  .status b { color: var(--teal); }
+  .status.off b { color: var(--red); }
+  .btn { border: 1px solid var(--line); background: rgba(110, 145, 235, .12); color: var(--text); border-radius: 8px; padding: 7px 12px; font-size: 12px; cursor: pointer; }
+  .btn:hover { border-color: rgba(143, 227, 206, .5); }
+  .btn.primary { background: rgba(143, 227, 206, .22); border-color: rgba(143, 227, 206, .45); color: var(--teal); }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .update-box { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .update-box[hidden] { display: none; }
+  .update-box .hint { margin: 0; }
+  .meta { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.8; }
+  .meta code { color: #cfe0ff; font-family: ui-monospace, monospace; font-size: 11px; word-break: break-all; }
+  .err { color: var(--red); font-size: 12px; margin-top: 12px; }
+  .foot { color: var(--muted); font-size: 11px; margin-top: 18px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="eyebrow">CONTEXT · TOOL RESULT TRIM</div>
+  <h1>工具结果裁剪</h1>
+  <div class="sub">
+    工具结果太长时，只把有界的结果交给模型：保留头部 + 尾部，中间换成一行标记。原始结果仍在会话日志里。
+  </div>
+
+  <div class="row">
+    <div>
+      <div class="label">启用工具结果裁剪</div>
+      <div class="hint">下一轮生效，不用重启 DSH。关掉后，后续请求恢复原始工具结果。</div>
+    </div>
+    <label class="switch" aria-label="启用工具结果裁剪">
+      <input type="checkbox" id="enabled">
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <div class="status" id="status">正在读取…</div>
+  <div class="err" id="err"></div>
+
+  <div class="row">
+    <div>
+      <div class="label">版本更新</div>
+      <div class="hint" id="updateStatus">正在检查…</div>
+    </div>
+    <button class="btn" id="checkUpdate" type="button">检查更新</button>
+  </div>
+  <div class="update-box" id="updateBox" hidden>
+    <div class="hint" id="updateDetail"></div>
+    <button class="btn primary" id="applyUpdate" type="button">更新并备份</button>
+  </div>
+
+  <div class="meta">
+    <div>预算：最多 <code id="maxChars">—</code> 字；头部 <code id="headChars">—</code>，尾部 <code id="tailChars">—</code></div>
+    <div>配置：<code id="path">—</code></div>
+    <div>注意：这个开关只对已安装的 <code>tool-result-trim</code> 插件生效；没加 insert 时改这里不会裁剪。</div>
+  </div>
+  <div class="foot">核星 / Hexing Memory · 工具结果裁剪</div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const nf = new Intl.NumberFormat('zh-CN');
+const bridgeMode = new URLSearchParams(location.search).get('bridge') === '1';
+let config = null;
+let busy = false;
+let updateInfo = null;
+
+function postBridge(type, payload) {
+  if (!bridgeMode) return;
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type, ...(payload || {}) }, '*');
+    }
+  } catch (_) { /* ignore */ }
+}
+
+function render() {
+  const c = config || {};
+  const on = c.enabled !== false;
+  $('enabled').checked = on;
+  $('status').className = 'status' + (on ? '' : ' off');
+  $('status').innerHTML = on ? '当前：<b>已开启</b>' : '当前：<b>已关闭</b>';
+  $('maxChars').textContent = nf.format(c.maxChars || 0);
+  $('headChars').textContent = nf.format(c.headChars || 0);
+  $('tailChars').textContent = nf.format(c.tailChars || 0);
+  $('path').textContent = c.path || $('path').textContent || '—';
+}
+
+async function load() {
+  try {
+    const res = await fetch('/api/tool-trim', { cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || ('HTTP ' + res.status));
+    config = data.config || {};
+    $('path').textContent = data.path || '';
+    render();
+    $('err').textContent = '';
+  } catch (e) {
+    $('err').textContent = '读取失败：' + (e && e.message ? e.message : e);
+    $('status').textContent = '无法读取配置';
+  }
+}
+
+async function save(enabled) {
+  if (busy) return;
+  busy = true;
+  $('enabled').disabled = true;
+  $('err').textContent = '';
+  try {
+    const res = await fetch('/api/tool-trim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+      cache: 'no-store',
+    });
+    const data = await res.json();
+    if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || ('HTTP ' + res.status));
+    config = data.config || {};
+    $('path').textContent = data.path || '';
+    render();
+    $('status').innerHTML = (enabled ? '当前：<b>已开启</b>' : '当前：<b>已关闭</b>')
+      + ' · 下一轮生效';
+  } catch (e) {
+    $('err').textContent = '保存失败：' + (e && e.message ? e.message : e);
+    $('enabled').checked = config ? config.enabled !== false : true;
+  } finally {
+    busy = false;
+    $('enabled').disabled = false;
+  }
+}
+
+async function checkUpdate(force) {
+  $('updateStatus').textContent = '正在检查…';
+  $('updateBox').hidden = true;
+  try {
+    const res = await fetch('/api/tool-trim/update' + (force ? '?force=1' : ''), { cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || ('HTTP ' + res.status));
+    updateInfo = data;
+    postBridge('jiandu-update-status', data);
+    if (data.updateAvailable) {
+      $('updateStatus').textContent = '有新版本：v' + data.current + ' → v' + data.latest;
+      $('updateDetail').textContent = '更新会先备份当前版本，完成后重启 DSH 生效。';
+      $('updateBox').hidden = false;
+    } else {
+      $('updateStatus').textContent = '已是最新：v' + data.current;
+    }
+  } catch (e) {
+    updateInfo = null;
+    $('updateStatus').textContent = '检查失败：' + (e && e.message ? e.message : e);
+    postBridge('jiandu-update-status', { ok: false, error: e && e.message ? e.message : String(e) });
+  }
+}
+
+async function applyUpdate(skipConfirm) {
+  if (!updateInfo || !updateInfo.updateAvailable) return;
+  if (!skipConfirm) {
+    const ok = window.confirm('更新简牍 v' + updateInfo.current + ' → v' + updateInfo.latest + '？\n\n会先备份当前版本，完成后需要重启 DSH。');
+    if (!ok) return;
+  }
+  $('applyUpdate').disabled = true;
+  $('updateDetail').textContent = '正在下载并备份…';
+  try {
+    const res = await fetch('/api/tool-trim/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'apply' }),
+      cache: 'no-store',
+    });
+    const data = await res.json();
+    if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || ('HTTP ' + res.status));
+    $('updateBox').hidden = true;
+    $('updateStatus').innerHTML = '已更新到 v<b>' + (data.to || updateInfo.latest) + '</b>，重启 DSH 生效。';
+    $('err').textContent = '';
+    postBridge('jiandu-update-result', { ok: true, ...data });
+  } catch (e) {
+    const text = '更新失败：' + (e && e.message ? e.message : e);
+    $('updateDetail').textContent = text;
+    postBridge('jiandu-update-result', { ok: false, error: e && e.message ? e.message : String(e) });
+  } finally {
+    $('applyUpdate').disabled = false;
+  }
+}
+
+$('enabled').addEventListener('change', (e) => save(e.target.checked));
+$('checkUpdate').addEventListener('click', () => checkUpdate(true));
+$('applyUpdate').addEventListener('click', () => applyUpdate(false));
+window.addEventListener('message', (event) => {
+  if (!bridgeMode || event.source !== window.parent) return;
+  if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(String(event.origin || ''))) return;
+  const data = event.data;
+  if (!data || typeof data !== 'object') return;
+  if (data.type === 'jiandu-update-apply') applyUpdate(true);
+  if (data.type === 'jiandu-update-check') checkUpdate(true);
+});
+load();
+checkUpdate(false);
+postBridge('jiandu-update-ready', {});
+</script>
+</body>
+</html>

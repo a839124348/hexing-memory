@@ -11,7 +11,7 @@
  */
 const COMMON_MARK = '<!-- memory-system:common -->';
 const COMMON_MAX = 4000;
-const INJECTED_RE = /^(time-context|runtime-context|memory-common|memory-wake|skill-catalog|tool-registry)$/i;
+const INJECTED_RE = /^(time-context|runtime-context|memory-common|memory-wake|skill-catalog|tool-registry|task-mode)$/i;
 const SCHEDULE_RE = /^\s*\[SCHEDULE REMINDER(?: BATCH)?\]/i;
 const WAKE_MARK = '[陪伴唤醒]';
 

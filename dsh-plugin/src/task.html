@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>任务进度 · 核星</title>
+<style>
+  :root {
+    --bg: #02040b; --panel: rgba(10, 18, 38, .86); --line: rgba(110, 145, 235, .16);
+    --text: #e8eeff; --muted: #8d9bc0; --teal: #8fe3ce; --gold: #ffd479;
+    --blue: #9fb4ff; --red: #ff9f9f; --orange: #e0b070;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font-family: ui-sans-serif, "Microsoft YaHei", sans-serif; }
+  body { min-height: 100vh; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 28px 18px 60px; }
+  .top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+  .eyebrow { color: var(--muted); font-size: 11px; letter-spacing: .16em; text-transform: uppercase; }
+  h1 { margin: 6px 0 0; font-size: 28px; font-weight: 650; letter-spacing: .02em; }
+  .sub { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .select { background: rgba(10,18,40,.9); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font: inherit; font-size: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; margin-top: 14px; }
+  .goal-title { font-size: 18px; font-weight: 600; }
+  .badge { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; font-size: 11px; color: var(--muted); margin-left: 6px; }
+  .badge.done { color: var(--teal); border-color: rgba(143,227,206,.3); }
+  .badge.doing { color: var(--blue); border-color: rgba(159,180,255,.3); }
+  .badge.blocked { color: var(--orange); border-color: rgba(224,176,112,.35); }
+  .badge.abandoned { color: var(--red); border-color: rgba(255,159,159,.3); }
+  .progress { height: 10px; border-radius: 999px; background: rgba(110,145,235,.12); overflow: hidden; margin: 14px 0 8px; }
+  .bar { height: 100%; width: 0; background: linear-gradient(90deg, #6f8cff, #8fe3ce); transition: width .35s ease; }
+  .meta { display: flex; gap: 16px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+  .meta b { color: var(--text); font-weight: 600; }
+  .current { border-left: 3px solid var(--blue); }
+  .current.ready { border-left-color: var(--teal); }
+  .current h2 { font-size: 15px; margin: 0 0 6px; }
+  .criteria { color: var(--muted); font-size: 12px; line-height: 1.7; }
+  .criteria span { color: var(--text); }
+  .section-title { font-size: 12px; color: var(--gold); letter-spacing: .08em; margin: 0 0 10px; }
+  .features { display: grid; gap: 8px; }
+  .feature { display: grid; grid-template-columns: 26px 1fr auto; gap: 10px; align-items: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: rgba(8,14,30,.55); }
+  .feature.active { border-color: rgba(159,180,255,.45); background: rgba(40,60,120,.18); }
+  .feature .mark { font-family: ui-monospace, monospace; color: var(--muted); font-size: 15px; line-height: 1.4; }
+  .feature.done .mark { color: var(--teal); }
+  .feature.doing .mark { color: var(--blue); }
+  .feature.blocked .mark { color: var(--orange); }
+  .feature.abandoned .mark { color: var(--red); }
+  .feature .name { font-size: 13px; line-height: 1.5; }
+  .feature .id { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; margin-right: 6px; }
+  .feature .why { color: var(--muted); font-size: 11px; margin-top: 4px; line-height: 1.6; }
+  .feature .state { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .plan { display: grid; gap: 6px; }
+  .step { display: flex; gap: 10px; align-items: baseline; font-size: 12px; color: var(--muted); }
+  .step .n { width: 18px; text-align: right; font-family: ui-monospace, monospace; }
+  .step.done { color: #6f7f9f; text-decoration: line-through; }
+  .step.doing { color: var(--blue); }
+  .empty { color: var(--muted); font-size: 13px; line-height: 1.9; padding: 26px 0; text-align: center; }
+  .foot { color: var(--muted); font-size: 11px; margin-top: 18px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .err { color: var(--red); font-size: 12px; margin-top: 10px; }
+  @media (max-width: 640px) {
+    .wrap { padding: 20px 12px 50px; }
+    h1 { font-size: 23px; }
+    .feature { grid-template-columns: 22px 1fr; }
+    .feature .state { grid-column: 2; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <div class="eyebrow">TASK MODE · PROGRESS</div>
+      <h1>任务进度</h1>
+      <div class="sub" id="sub">只读进度；账本在项目目录的 project.md</div>
+    </div>
+    <select class="select" id="projectPick" aria-label="选择项目"></select>
+  </div>
+  <div id="err" class="err"></div>
+  <div id="main"></div>
+  <div class="foot">
+    <span>核星 / Hexing Memory · 任务模式</span>
+    <span id="updated">—</span>
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const nf = new Intl.NumberFormat('zh-CN');
+const q = new URLSearchParams(location.search);
+const fixedDir = q.get('dir') || '';
+let projects = [];
+let picked = fixedDir;
+
+function el(tag, cls, text) {
+  const d = document.createElement(tag);
+  if (cls) d.className = cls;
+  if (text !== undefined && text !== null) d.textContent = String(text);
+  return d;
+}
+function statusText(s) {
+  return ({ todo: '待开始', doing: '进行中', blocked: '阻塞', done: '已完成', abandoned: '已放弃' })[s] || s;
+}
+function statusClass(s) { return ['done', 'doing', 'blocked', 'abandoned'].includes(s) ? s : ''; }
+function mark(s) { return s === 'done' ? '✓' : s === 'abandoned' ? '−' : s === 'blocked' ? '!' : s === 'doing' ? '●' : '○'; }
+function hm(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function render(project) {
+  const root = $('main');
+  root.innerHTML = '';
+  if (!project) {
+    root.append(el('div', 'empty', '还没有任务进度。\n在任务模式里说一句你要做的事；方案确认后，这里会出现功能清单和进度。'));
+    $('sub').textContent = '只读进度；账本在项目目录的 project.md';
+    return;
+  }
+  $('sub').textContent = project.dir || '';
+
+  const goal = el('div', 'card');
+  const head = el('div');
+  head.append(el('div', 'goal-title', project.finalGoal?.title || project.title || '未命名目标'));
+  const badge = el('span', 'badge ' + statusClass(project.finalGoal?.status), statusText(project.finalGoal?.status));
+  head.append(badge);
+  if (project.finalGoal?.doneWhen?.length) {
+    const c = el('div', 'criteria');
+    c.append(el('span', null, '最终完成标准：'));
+    c.append(document.createTextNode(project.finalGoal.doneWhen.join('；')));
+    head.append(c);
+  }
+  goal.append(head);
+
+  const counts = project.counts || { total: 0, done: 0, doing: 0, blocked: 0, abandoned: 0, todo: 0 };
+  const pct = counts.total ? Math.round((counts.done / counts.total) * 100) : 0;
+  const bar = el('div', 'progress');
+  const fill = el('div', 'bar');
+  fill.style.width = pct + '%';
+  bar.append(fill);
+  goal.append(bar);
+
+  const meta = el('div', 'meta');
+  const doneMeta = el('span');
+  doneMeta.innerHTML = '完成 <b>' + nf.format(counts.done) + '</b> / ' + nf.format(counts.total);
+  meta.append(doneMeta);
+  if (counts.doing) {
+    const s = el('span');
+    s.innerHTML = '进行中 <b>' + nf.format(counts.doing) + '</b>';
+    meta.append(s);
+  }
+  if (counts.blocked) {
+    const s = el('span');
+    s.innerHTML = '阻塞 <b>' + nf.format(counts.blocked) + '</b>';
+    meta.append(s);
+  }
+  if (counts.abandoned) {
+    const s = el('span');
+    s.innerHTML = '放弃 <b>' + nf.format(counts.abandoned) + '</b>';
+    meta.append(s);
+  }
+  const goalState = project.goal;
+  if (goalState && goalState.phase) {
+    const s = el('span');
+    s.innerHTML = 'goal <b>' + goalState.phase + '</b>'
+      + (goalState.roundsStarted !== undefined ? ' · 第 ' + nf.format(goalState.roundsStarted) + ' 轮' : '');
+    meta.append(s);
+  }
+  if (project.checkpointEvery) {
+    const s = el('span');
+    s.innerHTML = '检查点 <b>每 ' + nf.format(project.checkpointEvery) + ' 轮</b>'
+      + (project.turnsSinceCheckpoint !== undefined ? ' · 已 ' + nf.format(project.turnsSinceCheckpoint) + ' 轮' : '');
+    meta.append(s);
+  }
+  goal.append(meta);
+  root.append(goal);
+
+  if (project.current) {
+    const c = project.current;
+    const card = el('div', 'card current' + (project.readyToComplete ? ' ready' : ''));
+    const h = el('div', 'section-title', '当前功能');
+    card.append(h);
+    card.append(el('h2', null, (c.id ? c.id + ' · ' : '') + c.title));
+    const st = el('div', 'meta');
+    st.append(el('span', 'badge ' + statusClass(c.status), statusText(c.status)));
+    if (project.readyToComplete) st.append(el('span', 'badge done', '验收已齐，可完成'));
+    card.append(st);
+    if (c.doneWhen?.length) {
+      const w = el('div', 'criteria');
+      w.append(el('span', null, '完成标准：'));
+      w.append(document.createTextNode(c.doneWhen.join('；')));
+      card.append(w);
+    }
+    if (c.blockedReason) card.append(el('div', 'criteria', '阻塞：' + c.blockedReason));
+    if (c.summary) card.append(el('div', 'criteria', '摘要：' + c.summary));
+    root.append(card);
+  }
+
+  if (project.features?.length) {
+    const card = el('div', 'card');
+    card.append(el('div', 'section-title', '功能清单'));
+    const list = el('div', 'features');
+    for (const f of project.features) {
+      const row = el('div', 'feature ' + statusClass(f.status) + (project.currentId === f.id ? ' active' : ''));
+      row.append(el('div', 'mark', mark(f.status)));
+      const body = el('div');
+      const name = el('div', 'name');
+      name.append(el('span', 'id', f.id));
+      name.append(document.createTextNode(f.title));
+      body.append(name);
+      if (f.summary && f.status === 'done') body.append(el('div', 'why', f.summary));
+      else if (f.blockedReason) body.append(el('div', 'why', '阻塞：' + f.blockedReason));
+      row.append(body);
+      row.append(el('div', 'state', statusText(f.status)));
+      list.append(row);
+    }
+    card.append(list);
+    root.append(card);
+  }
+
+  if (project.plan?.length) {
+    const card = el('div', 'card');
+    card.append(el('div', 'section-title', '当前计划 · 临时，不进档案'));
+    const list = el('div', 'plan');
+    project.plan.forEach((s, i) => {
+      const row = el('div', 'step ' + statusClass(s.status));
+      row.append(el('span', 'n', String(i + 1)));
+      row.append(el('span', null, s.title));
+      list.append(row);
+    });
+    card.append(list);
+    root.append(card);
+  }
+
+  $('updated').textContent = '更新于 ' + hm(project.updatedAt);
+}
+
+function renderPicker() {
+  const sel = $('projectPick');
+  sel.innerHTML = '';
+  if (!projects.length) { sel.style.display = 'none'; return; }
+  sel.style.display = '';
+  for (const p of projects) {
+    const o = document.createElement('option');
+    o.value = p.dir;
+    o.textContent = (p.title || p.projectId || p.dir) + '（' + (p.counts?.done || 0) + '/' + (p.counts?.total || 0) + '）';
+    sel.append(o);
+  }
+  sel.value = picked || projects[0].dir;
+}
+
+async function load() {
+  try {
+    const url = '/api/task' + (fixedDir ? '?dir=' + encodeURIComponent(fixedDir) : '');
+    const res = await fetch(url, { cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || ('HTTP ' + res.status));
+    projects = Array.isArray(data.projects) ? data.projects : [];
+    if (!picked && data.active) picked = data.active;
+    if (picked && !projects.some((p) => p.dir === picked)) picked = projects[0]?.dir || '';
+    renderPicker();
+    const project = projects.find((p) => p.dir === picked) || projects[0] || null;
+    render(project);
+    $('err').textContent = '';
+  } catch (e) {
+    $('err').textContent = '任务进度读取失败：' + (e && e.message ? e.message : e);
+  }
+}
+
+$('projectPick').addEventListener('change', (e) => {
+  picked = e.target.value;
+  const project = projects.find((p) => p.dir === picked) || null;
+  render(project);
+});
+load();
+setInterval(load, 2000);
+</script>
+</body>
+</html>

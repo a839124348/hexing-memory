@@ -36,7 +36,109 @@ node tools/health-check.js           # 只读自检
 node tools/health-check.js --write   # 写 common/health.json，不改记忆
 ```
 
+也可以直接打开总览页，点右上角 **「本地体检」**：默认只读，点「保存报告」才写 `common/health.json`。  
+直达：`http://127.0.0.1:3099/?health=1`（需先启动 DSH）。
+
+报告里带 `repairPlan`：按严重度列出修复步骤、对应维护手册小节和可 dry-run 的示例命令。先读手册再执行；写链/迁移仍然必须先 dry-run + confirm。
+
+结构快照（只存计数/hash，不存正文）：
+
+```sh
+node tools/snapshot.js take --kind before
+node tools/snapshot.js compare --before common/snapshots/<before>.json
+node tools/snapshot.js take --kind baseline
+```
+
+死路/残留只读扫描：
+
+```sh
+node tools/dead-path-check.js
+```
+
+它会报告解析不到的相对引用、文档里不存在的工具、疑似未引用文件、`.bak/.tmp/_backup/test/.tmp-*` 残留；只报告，不删除。
+
 修复前必须备份；写链/迁移必须 dry-run + 确认。
+
+## 任务模式（P0/P1/P2：功能账本 + 长任务）
+
+项目档案 `project.md` 里维护一张功能清单：最终目标 + 功能 A/B/C。  
+功能内部怎么拆（A1/A2/A3）是临时计划，不进档案；功能完成时只提炼功能卡。
+
+```sh
+node tools/project.js init --dir <项目目录> --id <编号> --title <项目名> --goal <最终目标>
+node tools/project.js add --dir <项目目录> --title "功能 A" --done-when "可验收"
+node tools/project.js start --dir <项目目录> --id F-001
+node tools/project.js decision --dir <项目目录> --id F-001 --d "选了什么" --why "为什么"
+node tools/project.js impl --dir <项目目录> --id F-001 --path "src/a.js" --what "做了什么"
+node tools/project.js complete --dir <项目目录> --id F-001 --summary "完成了什么" --check "可验收::测试通过"
+node tools/project.js status --dir <项目目录>
+```
+
+- 只写 `<项目目录>/project.md`，不碰 raw/links/链网。
+- `doneWhen` 有标准时，完成必须带对应 `--check`；没有验收证据不能完成。
+- 全部功能完成/放弃后，最终目标自动完成；reopen 会自动回到进行中。
+- 已完成功能改完成标准会自动重开并清空旧验收。
+- 功能卡保留决策（why/rejected）、实现路径、验证证据和原文引用；A1/A2/A3 不写进档案。
+
+P1/P2 已接进 DSH：
+
+- 在 DSH 会话模式里选 **「任务」**（agent preset）。
+- 用户给一句话目标；agent 先多角度分析、给方案和功能 A/B/C；**用户确认一次**后调用 `task action=init`。
+- 插件自动建立 `project.md`、绑定 DSH 长任务 goal（默认最多 500 轮）、注入“当前功能 / 完成标准 / 当前计划 / 下一步”。
+- 功能内部的 A1/A2/A3 用 `task action=plan` 记录，只是临时计划；完成功能后自动开始下一个功能。
+- 每 20 轮注入一次检查点提示：判断当前功能是否完成；完成就写 summary/evidence/checks，未完成就继续，不打断问“是否继续”。
+- 全部功能完成/放弃后自动完成 goal；reopen 会重新激活。
+- 用户中途插入新要求：`task action=add_feature`，不重开项目。
+- 进度页：`http://127.0.0.1:3099/task`，或 DSH 侧边栏 **「任务进度」**。
+
+任务 preset 由当前 standard preset 生成，DSH 升级后重跑即可：
+
+```sh
+node tools/make-task-preset.js --apply
+# 重启 DSH；会话模式里出现「任务」
+```
+
+任务模式只写 `<项目目录>/project.md` 和本地进度注册表，不碰 raw/links/链网。  
+默认每 20 轮一次检查点、长任务 goal 最多 500 轮；可用 `MEMORY_TASK_EVERY_TURNS` / `MEMORY_TASK_MAX_ROUNDS` 调整。  
+完整流程和输入法示例见 [docs/任务模式-执行流程.md](docs/任务模式-执行流程.md)。  
+核心实现：[src/project-ledger.js](src/project-ledger.js)、[src/task-core.js](src/task-core.js)、[dsh-plugin/src/task-mode.js](dsh-plugin/src/task-mode.js)。
+
+### 记忆工具箱
+
+常驻工具只保留 `memory_write` / `memory_search` / `memory_recall`。  
+写链、话题、说明书、身份、唤醒、心路、草稿、支持库、回填、音乐等低频工具收在 `toolbox` 的 `memory-admin` 组里，避免所有 schema 一直占注意力：
+
+```text
+toolbox action=open group=memory-admin
+→ 下一步 memory_chain / memory_topic / ... 才可用
+toolbox action=close group=memory-admin
+```
+
+普通聊天、任务模式都用同一个工具箱；不需要低频工具时，模型只看到常驻入口。
+
+## 可选插件：简牍（工具结果裁剪）
+
+`extras/dsh-tool-result-trim/` 是独立的小插件，不并进核星主插件，也不默认加载。  
+独立仓库：[a839124348/dsh-jiandu](https://github.com/a839124348/dsh-jiandu)。
+它只处理 `tool/result` 的文本块：超过 6000 字时保留头部 + 尾部，中间换成一行标记；不改会话事件存储，关掉就恢复原样。
+
+想启用时，在 DSH 实际启动的 profile 的 `cordis.patch.yml` 末尾加：
+
+```yaml
+- insert:
+    - id: tool-result-trim
+      name: 'D:/你的路径/extras/dsh-tool-result-trim/index.js'
+      config:
+        enabled: true
+        maxChars: 6000
+        headChars: 4000
+        tailChars: 1500
+```
+
+不需要就不要加；它和核星记忆、任务模式都没有数据依赖。  
+加进 profile 后，DSH 左侧 **插件 → 内置插件配置 → 工具结果裁剪** 里有一个开关；切换写 `~/.dsh/tool-result-trim.json`，下一轮生效，不用重启。  
+同一张卡片里还会检查简牍版本：发现新版本会先问，同意后下载完整更新包，备份到 `~/.dsh/jiandu-backups/`，失败自动回滚；更新后重启 DSH 生效。  
+单独测试：`node extras/dsh-tool-result-trim/test.js`。
 
 ## 它能做什么
 

@@ -115,6 +115,7 @@ const SYSTEM_PROMPT = [
   REFINE_SPEC || LEARNING_RULES,
   ROUTE_ORDER,
   '- 需要新父节点时，先输出父链（可以只有 header），再输出子链；最多 4 层，不要为了分类而硬造链。',
+  '- **链头整理也是提炼任务**：现有链索引里 needHeader/needRefresh 为 true 的链，即使没有新节点，也要在输出里给 header（≤200 字），用来整理链网；header 只写主题索引/当前概览，不复制节点正文；一次最多整理 8 条。',
   '- 另外输出 topics：半成品话题/想法。想法类 title 统一写“创意池-YYYY-MM”，一条想法一个 item；其他类型 title 写具体主题。',
   '- 输出格式：{"chains":[{"name":"身份链","parent":"身份","header":"可选","nodes":[{"t":"YYYY-MM-DD HH:MM","who":"你|我|我们","type":"state|event","text":"...","supersedes":"可选关键词"}]}],"topics":[{"type":"想法","title":"创意池-2026-11","summary":"可选","items":[{"t":"YYYY-MM-DD HH:MM","who":"你|我|我们","text":"..."}]}]}',
   '- 最多 20 条链 / 20 个话题，每链每话题最多 50 个节点。',
@@ -130,7 +131,13 @@ function buildRefinePrompt(records, chains, topics, opts = {}) {
     ? SYSTEM_PROMPT + '\n\n' + BACKFILL_RULES
     : SYSTEM_PROMPT;
   const chainIndex = (chains || []).map((c) => ({
-    name: c.name, parent: c.parent, header: c.header || '', nodes: c.nodes || 0,
+    name: c.name,
+    parent: c.parent,
+    header: c.header || '',
+    nodes: c.nodes || 0,
+    ...(c.needHeader ? { needHeader: true } : {}),
+    ...(c.needRefresh ? { needRefresh: true } : {}),
+    ...(Array.isArray(c.recentNodes) && c.recentNodes.length ? { recentNodes: c.recentNodes } : {}),
   }));
   const topicIndex = (topics || []).map((t) => ({
     type: t.type, title: t.title, status: t.status, count: t.count, chain: t.chain || '',
@@ -298,7 +305,27 @@ function applyChainUpdates(chainStore, parsed, defaults = {}) {
  * @param {object} p { records, chainStore, topicStore, call, fallbackT }
  */
 async function refineOne({ records, chainStore, topicStore, call, fallbackT, dryRun = false, nodeDefaults = {}, mode = 'live' }) {
-  const chainIndex = chainStore ? chainStore.list() : [];
+  const rawIndex = chainStore ? chainStore.list() : [];
+  // 链头整理是提炼任务的一部分：每轮最多带 8 条待补/待刷新的链，
+  // 附最近几条节点，模型才能写出一页索引，而不是复述节点正文。
+  const pendingHeaders = rawIndex
+    .filter((c) => c.needHeader || c.needRefresh)
+    .slice(0, 8);
+  const pendingNames = new Set(pendingHeaders.map((c) => c.name));
+  const chainIndex = rawIndex.map((c) => {
+    const { needHeader, needRefresh, ...base } = c;
+    if (!pendingNames.has(c.name)) return base;
+    const full = chainStore.get(c.name);
+    const recentNodes = (full && Array.isArray(full.nodes) ? full.nodes : [])
+      .slice(-6)
+      .map((n) => ({ t: n.t || '', text: String(n.text || '').slice(0, 200) }));
+    return {
+      ...base,
+      ...(needHeader ? { needHeader: true } : {}),
+      ...(needRefresh ? { needRefresh: true } : {}),
+      ...(recentNodes.length ? { recentNodes } : {}),
+    };
+  });
   const topicIndex = topicStore ? topicStore.list() : [];
   const prompt = buildRefinePrompt(records, chainIndex, topicIndex, { mode });
   let text;

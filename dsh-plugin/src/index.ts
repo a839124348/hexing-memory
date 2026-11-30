@@ -14,13 +14,16 @@
  */
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { spawn } from 'node:child_process'
+import { spawn, execFile } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
+import os from 'node:os'
 import http from 'node:http'
+import { gunzipSync } from 'node:zlib'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { applyTaskMode } from './task-mode.js'
 
 const require = createRequire(import.meta.url)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -28,7 +31,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const APP_NAME = '核星记忆'
 const APP_NAME_EN = 'Hexing Memory'
 // 版本号单一来源：dsh-plugin/package.json；读不到再退回常量
-let APP_VERSION = '0.4.9'
+let APP_VERSION = '0.5.0'
 try {
   const pkg = require(path.join(__dirname, '..', 'package.json'))
   if (pkg && pkg.version) APP_VERSION = String(pkg.version)
@@ -40,6 +43,10 @@ export const inject = ['tools', 'llm', 'agents', 'agentPresets', 'sessions']
 // ── 数据目录 ──────────────────────────────────────────
 const DATA_ROOT = process.env.MEMORY_ROOT
   || path.join(process.env.APPDATA || path.join(process.env.HOME || '.', '.dsh'), 'dsh-memory')
+
+// 工具结果裁剪插件的运行时开关（独立插件也会读同一个文件）
+const TOOL_TRIM_CONFIG_PATH = process.env.TOOL_RESULT_TRIM_CONFIG
+  || path.join(os.homedir(), '.dsh', 'tool-result-trim.json')
 
 // 核心引擎路径（开发时指向 AI-SF-14/src，发布时打包进 core/）
 const CORE_DIR = process.env.MEMORY_CORE || path.join(__dirname, '..', '..', 'src')
@@ -227,6 +234,424 @@ function notFoundPage(msg: string): string {
 <a href="/">返回总览</a></div></body></html>`
 }
 
+/**
+ * 手动体检：只读运行 tools/health-check.js；用户点“保存报告”时才加 --write。
+ * 不在这里复制检查逻辑，避免 UI 和 CLI 两套口径。
+ */
+let healthRunning: Promise<any> | null = null
+function runHealthCheck(write: boolean): Promise<any> {
+  const script = path.join(__dirname, '..', '..', 'tools', 'health-check.js')
+  if (!fs.existsSync(script)) {
+    return Promise.resolve({
+      ok: false,
+      missing: true,
+      error: 'tools/health-check.js 不存在；当前包可能不是从最新源码打的。',
+    })
+  }
+  let running: Promise<any> | null = healthRunning
+  if (running) return running
+  running = new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [script, '--data', DATA_ROOT, ...(write ? ['--write'] : [])],
+      { timeout: 45000, maxBuffer: 32 * 1024 * 1024, windowsHide: true },
+      (err: any, stdout: any, stderr: any) => {
+        const out = String(stdout || '').trim()
+        if (write) {
+          try {
+            const saved = JSON.parse(fs.readFileSync(path.join(DATA_ROOT, 'common', 'health.json'), 'utf8'))
+            resolve({ ...saved, saved: true, exitCode: err?.code ?? 0 })
+            return
+          } catch { /* 写入失败时退回 stdout/错误 */ }
+        }
+        try {
+          const report = JSON.parse(out)
+          resolve({ ...report, saved: false, exitCode: err?.code ?? 0 })
+          return
+        } catch { /* 下面返回可读错误 */ }
+        resolve({
+          ok: false,
+          error: '体检脚本没有返回 JSON',
+          exitCode: err?.code ?? 0,
+          stderr: String(stderr || '').slice(0, 1200),
+          stdout: out.slice(0, 1200),
+        })
+      },
+    )
+  }).finally(() => { healthRunning = null })
+  healthRunning = running
+  return running
+}
+
+/** 结构快照：调用 tools/snapshot.js，只存计数/hash，不写记忆正文。 */
+function runSnapshotCli(args: string[]): Promise<any> {
+  const script = path.join(__dirname, '..', '..', 'tools', 'snapshot.js')
+  if (!fs.existsSync(script)) {
+    return Promise.resolve({ ok: false, missing: true, error: 'tools/snapshot.js 不存在；当前包可能不是从最新源码打的。' })
+  }
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [script, ...args, '--data', DATA_ROOT],
+      { timeout: 45000, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
+      (err: any, stdout: any, stderr: any) => {
+        const out = String(stdout || '').trim()
+        try {
+          resolve({ ...JSON.parse(out), exitCode: err?.code ?? 0 })
+        } catch {
+          resolve({
+            ok: false,
+            error: '快照脚本没有返回 JSON',
+            exitCode: err?.code ?? 0,
+            stderr: String(stderr || '').slice(0, 1200),
+            stdout: out.slice(0, 1200),
+          })
+        }
+      },
+    )
+  })
+}
+
+function readToolTrimConfig(): any {
+  const defaults = { enabled: true, maxChars: 6000, headChars: 4000, tailChars: 1500 }
+  try {
+    const raw = JSON.parse(fs.readFileSync(TOOL_TRIM_CONFIG_PATH, 'utf8'))
+    return { ...defaults, ...(raw && typeof raw === 'object' ? raw : {}) }
+  } catch {
+    return defaults
+  }
+}
+
+function saveToolTrimConfig(body: any): any {
+  const current = readToolTrimConfig()
+  const maxChars = Math.max(200, Number(body && body.maxChars) || Number(current.maxChars) || 6000)
+  let headChars = Math.max(0, Number(body && body.headChars) || Number(current.headChars) || 4000)
+  let tailChars = Math.max(0, Number(body && body.tailChars) || Number(current.tailChars) || 1500)
+  if (headChars + tailChars > maxChars) {
+    const scale = maxChars / (headChars + tailChars)
+    headChars = Math.floor(headChars * scale)
+    tailChars = Math.floor(tailChars * scale)
+  }
+  const next = {
+    enabled: typeof (body && body.enabled) === 'boolean' ? body.enabled : current.enabled !== false,
+    maxChars,
+    headChars,
+    tailChars,
+  }
+  fs.mkdirSync(path.dirname(TOOL_TRIM_CONFIG_PATH), { recursive: true })
+  const tmp = TOOL_TRIM_CONFIG_PATH + '.tmp-' + process.pid + '-' + Date.now().toString(36)
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8')
+  fs.renameSync(tmp, TOOL_TRIM_CONFIG_PATH)
+  return next
+}
+
+// ── 简牍（工具结果裁剪）版本检查与备份更新 ──────────────────────────
+const JIANDU_OWNER = 'a839124348'
+const JIANDU_REPO = 'dsh-jiandu'
+const JIANDU_API = `https://api.github.com/repos/${JIANDU_OWNER}/${JIANDU_REPO}`
+const JIANDU_CDN = `https://cdn.jsdelivr.net/gh/${JIANDU_OWNER}/${JIANDU_REPO}`
+const JIANDU_FILES = ['index.js', 'package.json', 'install.js', 'update-check.js', 'README.md', 'LICENSE', 'CHANGELOG.md']
+const JIANDU_REQUIRED = new Set(['index.js', 'package.json'])
+let jianduUpdateCache: { at: number; dir: string; result: any } | null = null
+let jianduUpdating = false
+
+function compareVersions(a: any, b: any): number {
+  const parse = (value: any) => String(value || '0').trim().replace(/^v/i, '').split(/[.+-]/)
+    .map((part) => { const n = Number.parseInt(part, 10); return Number.isFinite(n) ? n : 0 })
+  const left = parse(a)
+  const right = parse(b)
+  const len = Math.max(left.length, right.length)
+  for (let i = 0; i < len; i++) {
+    const x = left[i] || 0
+    const y = right[i] || 0
+    if (x < y) return -1
+    if (x > y) return 1
+  }
+  return 0
+}
+
+function resolvePatchPath(raw: any): string {
+  let value = String(raw || '').trim().replace(/^['"]|['"]$/g, '')
+  if (!value) return ''
+  if (value.startsWith('file://')) {
+    try { value = fileURLToPath(value) } catch { return '' }
+  }
+  const abs = path.resolve(value)
+  try {
+    if (fs.statSync(abs).isDirectory()) return path.join(abs, 'index.js')
+  } catch { /* 不存在：仍按文件路径处理 */ }
+  return abs
+}
+
+/** 从 profile patch 里找实际加载的简牍目录；找不到返回 null。 */
+function findJianduPluginDir(): string | null {
+  const envDir = String(process.env.JIANDU_PLUGIN_DIR || process.env.TOOL_TRIM_PLUGIN_DIR || '').trim()
+  if (envDir) {
+    const abs = path.resolve(envDir)
+    return fs.existsSync(path.join(abs, 'index.js')) ? abs : null
+  }
+  const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+  const profilesDir = path.join(dshHome, 'profiles')
+  const patchFiles: string[] = []
+  const preferred = process.env.DSH_PROFILE
+    ? path.join(profilesDir, String(process.env.DSH_PROFILE), 'cordis.patch.yml')
+    : ''
+  if (preferred && fs.existsSync(preferred)) patchFiles.push(preferred)
+  try {
+    for (const name of fs.readdirSync(profilesDir)) {
+      const file = path.join(profilesDir, name, 'cordis.patch.yml')
+      if (file !== preferred && fs.existsSync(file)) patchFiles.push(file)
+    }
+  } catch { /* 没有 profiles 目录 */ }
+
+  const found: string[] = []
+  for (const file of patchFiles) {
+    let text = ''
+    try { text = fs.readFileSync(file, 'utf8') } catch { continue }
+    const re = /-\s*id:\s*['"]?tool-result-trim['"]?[\s\S]{0,800}?\n\s*name:\s*(?:>-\s*\n\s*)?([^\r\n]+)/g
+    let m: RegExpExecArray | null
+    while ((m = re.exec(text))) {
+      const entry = resolvePatchPath(m[1])
+      if (!entry || !fs.existsSync(entry)) continue
+      const dir = path.dirname(entry)
+      if (fs.existsSync(path.join(dir, 'index.js')) && !found.includes(dir)) found.push(dir)
+    }
+  }
+  if (found.length) return found[0]
+  const bundled = path.join(__dirname, '..', '..', 'extras', 'dsh-tool-result-trim')
+  if (fs.existsSync(path.join(bundled, 'index.js'))) return bundled
+  return null
+}
+
+function jianduVersion(dir: string): string {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
+    return String(pkg.version || '0.0.0')
+  } catch {
+    return '0.0.0'
+  }
+}
+
+async function githubJson(url: string): Promise<any | null> {
+  const fetchFn = (globalThis as any).fetch
+  if (typeof fetchFn !== 'function') throw new Error('当前 Node 没有 fetch')
+  const res = await fetchFn(url, {
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'hexing-jiandu-update' },
+  })
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`)
+  return res.json()
+}
+
+async function cdnText(relative: string, ref: string): Promise<string | null> {
+  const fetchFn = (globalThis as any).fetch
+  if (typeof fetchFn !== 'function') throw new Error('当前 Node 没有 fetch')
+  const path = String(relative).split('/').map(encodeURIComponent).join('/')
+  const res = await fetchFn(`${JIANDU_CDN}@${encodeURIComponent(ref)}/${path}`, {
+    headers: { 'User-Agent': 'hexing-jiandu-update' },
+  })
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`CDN HTTP ${res.status}`)
+  return res.text()
+}
+
+function parseJianduTar(buffer: Buffer): Map<string, Buffer> {
+  const entries = new Map<string, Buffer>()
+  let offset = 0
+  while (offset + 512 <= buffer.length) {
+    const header = buffer.subarray(offset, offset + 512)
+    if (header.every((b) => b === 0)) break
+    const name = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '')
+    const sizeText = header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim()
+    const size = Number.parseInt(sizeText, 8) || 0
+    const type = String.fromCharCode(header[156] || 48)
+    const dataStart = offset + 512
+    if (type === '0' || type === '\0' || type === '') {
+      entries.set(name, buffer.subarray(dataStart, dataStart + size))
+    }
+    offset = dataStart + Math.ceil(size / 512) * 512
+  }
+  return entries
+}
+
+async function downloadJianduBundle(latest: string): Promise<Map<string, string>> {
+  const fetchFn = (globalThis as any).fetch
+  if (typeof fetchFn !== 'function') throw new Error('当前 Node 没有 fetch')
+  const refs = [`refs/tags/v${latest}`, 'refs/heads/main']
+  for (const ref of refs) {
+    const url = `https://codeload.github.com/${JIANDU_OWNER}/${JIANDU_REPO}/tar.gz/${ref}`
+    const res = await fetchFn(url, { headers: { 'User-Agent': 'hexing-jiandu-update' } })
+    if (!res.ok) continue
+    const tar = gunzipSync(Buffer.from(await res.arrayBuffer()))
+    const entries = parseJianduTar(tar)
+    const files = new Map<string, string>()
+    for (const [name, data] of entries) {
+      const parts = name.split('/')
+      if (parts.length < 2) continue
+      const relative = parts.slice(1).join('/')
+      if (JIANDU_FILES.includes(relative)) files.set(relative, data.toString('utf8'))
+    }
+    if (files.has('index.js') && files.has('package.json')) return files
+  }
+  throw new Error('下载更新包失败')
+}
+
+async function cdnLatestVersion(): Promise<string> {
+  const fetchFn = (globalThis as any).fetch
+  if (typeof fetchFn !== 'function') throw new Error('当前 Node 没有 fetch')
+  const res = await fetchFn(`https://data.jsdelivr.com/v1/packages/gh/${JIANDU_OWNER}/${JIANDU_REPO}`, {
+    headers: { 'User-Agent': 'hexing-jiandu-update' },
+  })
+  if (!res.ok) throw new Error(`jsDelivr API HTTP ${res.status}`)
+  const data = await res.json()
+  const versions = Array.isArray(data.versions) ? data.versions.map((x: any) => String(x.version || '')) : []
+  versions.sort((a: string, b: string) => compareVersions(b, a))
+  return versions[0] || ''
+}
+
+async function fetchMainJianduVersion(): Promise<string> {
+  const fetchFn = (globalThis as any).fetch
+  if (typeof fetchFn !== 'function') throw new Error('当前 Node 没有 fetch')
+  const res = await fetchFn(`https://codeload.github.com/${JIANDU_OWNER}/${JIANDU_REPO}/tar.gz/refs/heads/main`, {
+    headers: { 'User-Agent': 'hexing-jiandu-update' },
+  })
+  if (!res.ok) throw new Error(`codeload HTTP ${res.status}`)
+  const tar = gunzipSync(Buffer.from(await res.arrayBuffer()))
+  for (const [name, data] of parseJianduTar(tar)) {
+    if (name.endsWith('/package.json')) {
+      return String(JSON.parse(data.toString('utf8')).version || '')
+    }
+  }
+  return ''
+}
+
+async function checkJianduUpdate(force = false): Promise<any> {
+  const dir = findJianduPluginDir()
+  if (!dir) return { ok: false, error: '找不到简牍插件目录；请用 JIANDU_PLUGIN_DIR 指定' }
+  const now = Date.now()
+  if (!force && jianduUpdateCache && jianduUpdateCache.dir === dir && now - jianduUpdateCache.at < 5 * 60_000) {
+    return jianduUpdateCache.result
+  }
+  const current = jianduVersion(dir)
+  let latest = ''
+  try {
+    latest = await fetchMainJianduVersion()
+  } catch {
+    try {
+      const data = await githubJson(`${JIANDU_API}/contents/package.json`)
+      if (!data || !data.content) throw new Error('远端 package.json 内容为空')
+      const remote = JSON.parse(Buffer.from(data.content, 'base64').toString('utf8'))
+      latest = String(remote.version || '0.0.0')
+    } catch {
+      // GitHub API 可能限流；用 jsDelivr 的版本列表兜底。
+      latest = await cdnLatestVersion()
+      if (!latest) {
+        const text = await cdnText('package.json', 'main')
+        if (text) latest = String(JSON.parse(text).version || '0.0.0')
+      }
+    }
+  }
+  if (!latest) throw new Error('读取远端版本失败')
+  const cmp = compareVersions(current, latest)
+  const result = {
+    ok: true,
+    current,
+    latest,
+    updateAvailable: cmp < 0,
+    localAhead: cmp > 0,
+    url: `https://github.com/${JIANDU_OWNER}/${JIANDU_REPO}`,
+    dir,
+    dirName: path.basename(dir),
+  }
+  jianduUpdateCache = { at: now, dir, result }
+  return result
+}
+
+function jianduBackupRoot(dir: string, current: string, latest: string): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  return path.join(os.homedir(), '.dsh', 'jiandu-backups', `${current}-to-${latest}-${stamp}`)
+}
+
+function skipJianduBackup(src: string): boolean {
+  const parts = String(src).split(/[\\/]/)
+  return parts.includes('.git') || parts.includes('node_modules') || parts.includes('jiandu-backups')
+}
+
+async function applyJianduUpdate(): Promise<any> {
+  if (jianduUpdating) throw new Error('正在更新，请稍候')
+  const check = await checkJianduUpdate(true)
+  if (!check.ok) throw new Error(check.error || '检查更新失败')
+  if (!check.updateAvailable) return { ok: true, applied: false, ...check }
+  const dir = check.dir as string
+  jianduUpdating = true
+  try {
+    const bundle = await downloadJianduBundle(check.latest)
+    for (const relative of JIANDU_REQUIRED) {
+      if (!bundle.has(relative)) throw new Error(`更新包缺少必需文件：${relative}`)
+    }
+    const files = JIANDU_FILES.filter((relative) => bundle.has(relative))
+      .map((relative) => ({ relative, text: bundle.get(relative)! }))
+    const remotePkg = JSON.parse(files.find((x) => x.relative === 'package.json')!.text)
+    if (String(remotePkg.version) !== String(check.latest)) {
+      throw new Error(`远端版本不一致：期望 ${check.latest}，实际 ${remotePkg.version}`)
+    }
+    const index = files.find((x) => x.relative === 'index.js')!.text
+    if (!index.includes('export function apply') || !index.includes('tool result trimmed')) {
+      throw new Error('远端 index.js 校验失败')
+    }
+
+    const backup = jianduBackupRoot(dir, check.current, check.latest)
+    fs.mkdirSync(path.dirname(backup), { recursive: true })
+    fs.cpSync(dir, backup, { recursive: true, filter: (src) => !skipJianduBackup(src) })
+
+    const written: string[] = []
+    try {
+      for (const file of files) {
+        const dest = path.join(dir, file.relative)
+        fs.mkdirSync(path.dirname(dest), { recursive: true })
+        const tmp = dest + '.jiandu-new-' + process.pid
+        fs.writeFileSync(tmp, file.text, 'utf8')
+        try {
+          fs.renameSync(tmp, dest)
+        } catch {
+          fs.rmSync(dest, { force: true })
+          fs.renameSync(tmp, dest)
+        }
+        written.push(file.relative)
+      }
+    } catch (e: any) {
+      for (const relative of written) {
+        if (!fs.existsSync(path.join(backup, relative))) fs.rmSync(path.join(dir, relative), { force: true })
+      }
+      fs.cpSync(backup, dir, { recursive: true, force: true })
+      throw new Error(`更新失败，已回滚：${e && e.message ? e.message : e}`)
+    }
+
+    jianduUpdateCache = null
+    return {
+      ok: true,
+      applied: true,
+      from: check.current,
+      to: check.latest,
+      backup,
+      files: files.map((x) => x.relative),
+      restartRequired: true,
+    }
+  } finally {
+    jianduUpdating = false
+  }
+}
+
+function applyCors(req: any, res: any): void {
+  const origin = String((req && req.headers && req.headers.origin) || '')
+  if (/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin)
+    res.setHeader('Vary', 'Origin')
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+  }
+}
+
 function startViewer(ctx: any, app: MemoryApp, embedService?: any, backfill?: any) {
   const port = Number(process.env.MEMORY_VIEWER_PORT || 3099)
   // 图片表情库：和 QQ 桥共用 qq/stickers.json + qq/stickers/。
@@ -280,6 +705,142 @@ function startViewer(ctx: any, app: MemoryApp, embedService?: any, backfill?: an
         const stats = await collectStats(app, embedService, backfill)
         res.setHeader('Content-Type', 'application/json; charset=utf-8')
         res.end(JSON.stringify(stats))
+        return
+      }
+      // ── 手动体检：只读；POST {write:true} 才保存 common/health.json ──
+      if (url.pathname === '/api/health') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          res.statusCode = 405
+          res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
+          return
+        }
+        let write = false
+        if (req.method === 'POST') {
+          try {
+            const body = await readJsonBody(req)
+            write = Boolean(body && body.write)
+          } catch { /* 空 body 按只读处理 */ }
+        }
+        const report = await runHealthCheck(write)
+        res.end(JSON.stringify(report))
+        return
+      }
+      // ── 结构快照：take / compare；不存正文 ──
+      if (url.pathname === '/api/snapshot') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
+          return
+        }
+        try {
+          const body = await readJsonBody(req)
+          const action = String(body && body.action || 'take').trim()
+          let args: string[] = []
+          if (action === 'take') {
+            const kind = String(body && body.kind || 'manual').trim()
+            if (!['before', 'after', 'baseline', 'manual'].includes(kind)) {
+              throw new Error('kind 只能是 before / after / baseline / manual')
+            }
+            args = ['take', '--kind', kind]
+          } else if (action === 'compare') {
+            const before = String(body && body.before || 'latest').trim()
+            args = ['compare', '--before', before]
+            const after = String(body && body.after || '').trim()
+            if (after) args.push('--after', after)
+          } else {
+            throw new Error('未知快照动作：' + action)
+          }
+          res.end(JSON.stringify(await runSnapshotCli(args)))
+        } catch (e: any) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ ok: false, error: e && e.message ? e.message : String(e) }))
+        }
+        return
+      }
+      // ── 任务进度：读 common/task-projects.json 或指定项目账本 ──
+      if (url.pathname === '/api/task') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        const dirArg = String(url.searchParams.get('dir') || '').trim()
+        try {
+          if (dirArg) {
+            const core = require(path.join(CORE_DIR, 'task-core.js'))
+            const dir = path.resolve(dirArg)
+            const snap = core.snapshotOf(core.statusOf(dir, []))
+            res.end(JSON.stringify({ ok: true, active: snap.dir, projects: [snap] }))
+            return
+          }
+          const file = path.join(DATA_ROOT, 'common', 'task-projects.json')
+          let index: any = { version: 1, active: '', projects: [] }
+          try { index = JSON.parse(fs.readFileSync(file, 'utf8')) } catch (_) { /* 还没有任务 */ }
+          res.end(JSON.stringify({
+            ok: true,
+            active: index && index.active || '',
+            projects: index && Array.isArray(index.projects) ? index.projects : [],
+            updatedAt: index && index.updatedAt || '',
+          }))
+        } catch (e: any) {
+          res.statusCode = 404
+          res.end(JSON.stringify({ ok: false, error: e && e.message ? e.message : String(e) }))
+        }
+        return
+      }
+      // ── 工具结果裁剪：运行时开关（独立插件读同一个 JSON）──
+      if (url.pathname === '/api/tool-trim') {
+        applyCors(req, res)
+        if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return }
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        try {
+          if (req.method === 'GET') {
+            res.end(JSON.stringify({
+              ok: true,
+              config: readToolTrimConfig(),
+              path: TOOL_TRIM_CONFIG_PATH,
+            }))
+            return
+          }
+          if (req.method === 'POST') {
+            const body = await readJsonBody(req)
+            res.end(JSON.stringify({
+              ok: true,
+              config: saveToolTrimConfig(body),
+              path: TOOL_TRIM_CONFIG_PATH,
+            }))
+            return
+          }
+          res.statusCode = 405
+          res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
+        } catch (e: any) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ ok: false, error: e && e.message ? e.message : String(e) }))
+        }
+        return
+      }
+      // ── 简牍更新：只检查 / 用户同意后备份更新 ──
+      if (url.pathname === '/api/tool-trim/update') {
+        applyCors(req, res)
+        if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return }
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        try {
+          if (req.method === 'GET') {
+            const force = url.searchParams.get('force') === '1'
+            res.end(JSON.stringify(await checkJianduUpdate(force)))
+            return
+          }
+          if (req.method === 'POST') {
+            const body = await readJsonBody(req)
+            const action = String((body && body.action) || 'apply').trim()
+            if (action !== 'apply') throw new Error('未知更新动作：' + action)
+            res.end(JSON.stringify(await applyJianduUpdate()))
+            return
+          }
+          res.statusCode = 405
+          res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
+        } catch (e: any) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ ok: false, error: e && e.message ? e.message : String(e) }))
+        }
         return
       }
       // ── 鱼的声音：放在独立 JS 里，按需加载；坏了只影响语音页 ──
@@ -578,6 +1139,8 @@ function startViewer(ctx: any, app: MemoryApp, embedService?: any, backfill?: an
         '/qq-groups': 'qq-groups.html',
         '/qq-switch': 'qq-switch.html',
         '/qq-stickers': 'qq-stickers.html',
+        '/task': 'task.html',
+        '/tool-trim': 'tool-trim.html',
         '/universe': 'viewer.html', '/viewer': 'viewer.html',
       }
       const page = pageMap[url.pathname] || ''
@@ -935,11 +1498,37 @@ function readManualIndex(): string {
 /** 链网索引：只放名字 + 一句话头部 + 节点数，不放正文 */
 function buildChainIndex(app: MemoryApp): string {
   try {
-    const rows = app.chain.list()
+    const rows = app.chain.list().filter((c: any) => c.name !== '核星')
     if (!Array.isArray(rows) || !rows.length) return '- （暂无链）'
-    return rows.slice(0, 30).map((c: any) => {
+
+    // 父链可能自身 0 节点、节点都在子链里；索引必须显示子树总数，否则模型会以为父链是空的。
+    const stats = new Map<string, { total: number; childChains: number }>()
+    const walk = (list: any[]) => {
+      for (const c of (list || [])) {
+        const kids = Array.isArray(c.children) ? c.children : []
+        for (const k of kids) walk([k])
+        const childTotal = kids.reduce((n: number, k: any) => n + (stats.get(k.name)?.total || 0), 0)
+        stats.set(c.name, {
+          total: (Number(c.nodes) || 0) + childTotal,
+          childChains: kids.length,
+        })
+      }
+    }
+    try { walk(app.chain.tree().树 || []) } catch (e) { /* 树读不到就退回直接节点数 */ }
+
+    const enriched = rows.map((c: any) => ({
+      ...c,
+      totalNodes: stats.get(c.name)?.total ?? (Number(c.nodes) || 0),
+      childChains: stats.get(c.name)?.childChains ?? 0,
+    }))
+    enriched.sort((a: any, b: any) => (
+      (Number(b.totalNodes) || 0) - (Number(a.totalNodes) || 0)
+      || String(a.name).localeCompare(String(b.name))
+    ))
+    return enriched.slice(0, 30).map((c: any) => {
       const head = String(c.header || '').trim()
-      return '- ' + c.name + (head ? '：' + head : '') + '（' + (c.nodes || 0) + ' 节点）'
+      const kids = c.childChains ? '，含 ' + c.childChains + ' 条子链' : ''
+      return '- ' + c.name + (head ? '：' + head : '') + '（' + (c.totalNodes || 0) + ' 节点' + kids + '）'
     }).join('\n')
   } catch (e) { return '- （读取失败）' }
 }
@@ -955,7 +1544,7 @@ function buildCommonText(app: MemoryApp): string {
   let topics = ''
   try {
     const s = app.topic.stats()
-    if (s.total) topics = `- 未闭合 ${s.open} 个；已升格 ${s.promoted} 个（memory_topic list 查看）`
+    if (s.total) topics = `- 未闭合 ${s.open} 个；已升格 ${s.promoted} 个（低频工具在 toolbox；先 open memory-admin 再用 memory_topic list）`
   } catch (e) { /* 空数据也要能启动 */ }
   let onboarding = ''
   try { if (manualReader) onboarding = manualReader.onboardingText() } catch (e) { /* 说明书读不到就不拦 */ }
@@ -970,7 +1559,7 @@ function buildCommonText(app: MemoryApp): string {
       heart = (budget: number) => app.heart.loadText(undefined, { maxChars: budget })
       const st = app.heart.state()
       if (st.enabled) {
-        heartHint = '**心路历程（简称日记）**：开着。想起就写 `memory_heart action=write`，≤150 字，写具体那一刻；没有就不写，0 条正常。回看用 `action=search`。'
+        heartHint = '**心路历程（简称日记）**：开着。想起就写 `memory_heart action=write`（先 toolbox open memory-admin），≤150 字，写具体那一刻；没有就不写，0 条正常。回看用 `action=search`。'
       } else if (!st.configured) {
         heartHint = '**心路历程（简称日记）**：还没设置。找个自然时机问用户一次要不要开——写一两句当天心情，存本机，不开不影响用；只问一次，拒绝后不再提。'
       } else {
@@ -978,7 +1567,7 @@ function buildCommonText(app: MemoryApp): string {
       }
     }
   } catch (e) { /* 日记读不到不影响常识层 */ }
-  return pure.composeCommonText({
+  const common = pure.composeCommonText({
     profile,
     resident: readResidentSpec(),
     residentExtra: heartHint,
@@ -989,6 +1578,8 @@ function buildCommonText(app: MemoryApp): string {
     inheritance,
     heart,
   })
+  const toolHint = '\n- 低频记忆工具在 toolbox：写链/话题/说明书/身份/唤醒/心路等，先 toolbox action=open group=memory-admin。'
+  return common.length + toolHint.length <= 4000 ? common + toolHint : common
 }
 
 // 顶层根固定九条；memory_chain append 只允许挂到这些根或已有链。
@@ -1264,6 +1855,83 @@ export function apply(ctx: Context) {
   ensureIdentityTemplate()   // 身份文件由插件预置模板，模型只能在模板里填内容
   ensureChains(app.chain)    // 链网骨架：核星 → 身份（含身份链）/ 项目
 
+  // ── 工具箱：低频记忆工具按需展开，减少模型注意力分散 ──
+  // 常驻：memory_write / memory_search / memory_recall。
+  // 其余低频工具先藏在 memory-admin 组里，模型需要时 toolbox open。
+  const HIDDEN_MEMORY_TOOLS = new Set([
+    'memory_draft', 'memory_common', 'memory_heart', 'memory_manual',
+    'memory_onboarding', 'memory_identity', 'memory_chain', 'memory_support',
+    'memory_backfill', 'memory_topic', 'memory_wake', 'memory_music',
+  ])
+  const openToolGroups = new Map<string, Set<string>>()
+  function toolSid(agent: any): string {
+    return String(agent?.session?.id || agent?.sessionId || agent?.id || '')
+  }
+  function toolGroupOpen(agent: any, group: string): boolean {
+    const sid = toolSid(agent)
+    const set = sid ? openToolGroups.get(sid) : null
+    return !!(set && set.has(group))
+  }
+  function registerTool(def: any, options: any = {}) {
+    if (!HIDDEN_MEMORY_TOOLS.has(String(def && def.name))) return ctx.tools.register(def, options)
+    return ctx.tools.register(def, {
+      ...options,
+      when: (c: any) => toolGroupOpen(c && c.agent, 'memory-admin'),
+    })
+  }
+
+  registerTool(defineTool({
+    name: 'toolbox',
+    description: '工具箱：低频记忆工具已收起，避免所有 schema 常驻分散注意力。常驻 memory_write / memory_search / memory_recall。需要写链、话题、说明书、身份、唤醒、心路、草稿、支持库、回填、音乐时：先 action=open group=memory-admin，下一步这些工具才可用；用完可 action=close。action=list/status 查看。',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['list', 'open', 'close', 'status'] },
+      group: { type: 'string', description: '分组名，目前只有 memory-admin' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value, null, 1) }],
+    },
+    async execute(args: any, exec: any) {
+      const action = String(args.action || 'list')
+      const sid = toolSid(exec && exec.agent)
+      if (!sid) throw new Error('工具箱需要会话身份')
+      const set = openToolGroups.get(sid) || new Set<string>()
+      openToolGroups.set(sid, set)
+      const groups: Record<string, string[]> = {
+        'memory-admin': [...HIDDEN_MEMORY_TOOLS],
+      }
+      if (action === 'list' || action === 'status') {
+        return cleanJson({
+          ok: true,
+          open: [...set],
+          groups,
+          hint: '低频记忆工具默认收起；需要时 action=open group=memory-admin，下一步生效。',
+        })
+      }
+      const group = String(args.group || 'memory-admin')
+      if (!groups[group]) throw new Error('没有这个工具箱分组：' + group)
+      if (action === 'open') {
+        set.add(group)
+        return cleanJson({ ok: true, group, open: [...set], tools: groups[group], note: '已打开，下一步可用' })
+      }
+      if (action === 'close') {
+        set.delete(group)
+        return cleanJson({ ok: true, group, open: [...set], closed: true })
+      }
+      throw new Error('未知 toolbox action：' + action)
+    },
+  }))
+
+  // 任务模式：host 级 task 工具 + 当前功能注入；只对 task preset 生效。
+  // 可用 MEMORY_TASK_EVERY_TURNS / MEMORY_TASK_MAX_ROUNDS 调整默认值。
+  applyTaskMode(ctx, {
+    defineTool,
+    config: {
+      everyTurns: Number(process.env.MEMORY_TASK_EVERY_TURNS) || 20,
+      maxGoalRounds: Number(process.env.MEMORY_TASK_MAX_ROUNDS) || 500,
+    },
+  })
+
   // ── 自动唤醒：唤醒轮标记 + 作息回填 ──────────────────
   // cid -> 过期时间。唤醒轮内 tools/pre-execute 按“只读 + 追加”放行，
   // 删除/覆盖/执行任务仍然拒绝；captureAssistant 用同一个标记把回复写成 origin:'wake'。
@@ -1353,7 +2021,7 @@ export function apply(ctx: Context) {
   }
 
   // ── 工具 1：写记忆（草稿层）─────────────────────────
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_write',
     description: '仅当用户明确说"记住这个 / 把这个记下来"时才调用。日常对话会被自动记录，不需要你操心，也不要主动询问要不要记。一条 = 一次发言，内容必须是原文。',
     parameters: {
@@ -1389,7 +2057,7 @@ export function apply(ctx: Context) {
   }))
 
   // ── 工具 2：检索（草稿 + 链节点 + 正式，合并）────────
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_search',
     description: '检索记忆：最近草稿（字面）+ 链节点（语义）+ 已提炼存档（向量），合并返回，每条带 layer。用户问“之前/刚才”先调这个；带 chain 可只搜某条链的节点。要“当时前后原话”而不是散点，用 memory_recall。',
     parameters: {
@@ -1475,7 +2143,7 @@ export function apply(ctx: Context) {
   // 直接按位置取附近几条，一次就把指代关系补齐，比多次检索省 token。
   //
   // 默认当前会话：模型不需要知道 cid；跨会话/别的窗口才显式传 session。
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_recall',
     description: '按位置读一段连续原话（不是检索，不排序）。用户问“当时是怎么说的”“后来呢”“接着上文”时用；或 memory_search 只给了零散几条、需要补前后文时用。默认当前会话。',
     parameters: {
@@ -1504,7 +2172,7 @@ export function apply(ctx: Context) {
   // 草稿不是"临时记忆"，是**跨会话共享板**：A 会话说的话，B/C 会话立刻能查到。
   // "刚刚"不设时间参数——用户的刚刚可能是 1 小时也可能是 3 小时，
   // 所以工具返回"覆盖范围 + 每条距今"，由模型自己判断哪些算刚刚。
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_draft',
     description: '查看最近还没进正式存档的对话（跨会话共享板）。每条会标注「距今多久」，用户问"刚才那个"、"另一个窗口里我在做什么"时调用。默认每个会话最多 30 条，可用 minutes/limit/cid 过滤，不要反复全量拉。',
     parameters: {
@@ -1600,7 +2268,7 @@ export function apply(ctx: Context) {
   // 触发：草稿 ≥100 条立即跑；否则每 10 分钟兜底一次。
 
   // ── 工具 4：读常识层（兜底）─────────────────────────
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_common',
     description: '读取常识层（身份 + 常驻规范 + 说明书索引 + 链网索引）。正常情况下系统会自动加载，这个工具用于手动刷新。',
     parameters: {} as any,
@@ -1615,7 +2283,7 @@ export function apply(ctx: Context) {
 
   // ── 工具 4.5：心路历程（简称日记，2026-11-13 用户定）──────────
   // 开关默认关；关着时 write 直接拒绝。群聊/公开模式不写。
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_heart',
     description: '写一句今天的心路历程（简称日记）。只在真的想记时写：这一刻有情绪波动、卡住过、或对他的态度有位移；没有就不写，不写也正常。≤150 字，一到三句，写具体那一刻，不总结一整天、不写“今天很开心”、不为凑数写，可以写“说不清”。存本机 data/heart/，不进记忆检索、不进链网。不要把内容念给用户；被问到可以承认记过。action：write（默认）／today（看今天写了什么）／search（回看历史：query 关键词、tag 标签、from/to 日期范围、limit 条数）／status（开关与条数）／enable／disable。',
     parameters: {
@@ -1678,7 +2346,7 @@ export function apply(ctx: Context) {
   }))
 
   // ── 工具 5：读说明书（首次安装/升级必须通读）──────────
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_manual',
     description: '读唯一操作手册 RULES.md（写给你这个模型的，不是给用户读的）。首次安装/升级必须从第一节读到最后一节，**不要只读开头和结尾**。action：toc（看目录和进度）／read（读一节；不带 section 读下一节没读的）／status（看已读/未读）／ack（全部读完后标记完成；没读完会被拒绝）。没读完时改链网/话题会被拦住。',
     parameters: {
@@ -1707,7 +2375,7 @@ export function apply(ctx: Context) {
   // ── 工具 5.5：迁移问卷（继承 / 只继承记忆 / 全新开始）────
   // 只记录模式、存一页相处方式；不训练、不改权重。
   const BACKFILL_NOTICE = '选择 inherit / memory 后，旧历史补链网会分批调用 LLM、消耗 token；导入后先用 memory_backfill action=status 估算并再次确认，不会自动开始。'
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_onboarding',
     description: '首次迁移问卷。**先问用户三选一，不要替用户选**：inherit=把以前的它尽量带回来（记忆+称呼+语气+习惯）；memory=只继承记忆（语气重新长）；fresh=全新开始（不导入旧数据）。action：status（看当前模式）／check（看该模式检查清单）／save（保存选择；inherit/memory 需要 consent=true）／voice（保存一页相处方式 + 常驻核心，仅 inherit）／voice_get（读完整相处方式）。注意：inherit/memory 的旧历史补链网会分批调用 LLM、消耗 token；迁移后先 memory_backfill status 估算并问用户，不要自动 start。',
     parameters: {
@@ -1772,7 +2440,7 @@ export function apply(ctx: Context) {
   // ── 工具 6：写身份（IDENTITY.md）─────────────────────
   // 结构由插件定死（四段模板 + identity.json），模型只能填字段内容。
   // 为什么不让它写自由文本：它会自己设计表格、自己加章节，换个模型结构就全变了。
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_identity',
     description: '记录身份信息。规则：**空字段直接填**（不用问）；**已有值只在用户自己明确提出修改时才动**（此时带 confirmed:true）。已有值但你只是想"更新一下"——**不要调用，也不要问用户要不要改**。不要自己设计结构，不要凭猜测填。',
     parameters: {
@@ -1866,25 +2534,26 @@ export function apply(ctx: Context) {
   // ── 工具 7：链网（以核星为中心的树）──────────────────
   // 常识层是索引、链是摘要、原文是历史（用户 2026-11-07 定）。
   // 链负责"直接给出答案"，不让人每次都去翻原文。
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_chain',
-    description: '访问链网（以「核星」为中心的树）。用户问"我喜欢什么/我们经历过什么/这个项目怎么样"之类，先看链——链里常常直接有答案。action：spec（读提炼规范，发现分类/节点不对时先读它）／tree（看全貌）／get（读一条链；大链默认前3后3+中间抽样，可用 offset/limit/full）／append（往链里加节点；链不存在时建链，父链只能是核星、九个默认根或已有链，最多 4 层）／header（写链头概览，建议 ≤200 字，硬上限 500）／audit（体检：孤儿链、空链、重复节点、待补链头、链概览、测试或演示链、学习链疑似教学过程）／move（纠错：把某条链里的指定节点移到日常等目标链；先 audit，用户明确确认后带 confirm=true）／repair（批量修复旧链条：去重 + 把所有学习链疑似教学过程移到日常；先 audit，用户确认后带 confirm=true）／merge_days（把项目链里同一天的多条节点合并成一条；先 dryRun=true 看计划，确认后 dryRun=false + confirm=true 执行，写前自动备份）／drop（只删已经空掉的测试/错链；先清空、再确认）。用户说「旧链修复/把链网过一遍」时走 spec→audit→逐链 get→计划→确认后 repair/move/merge_days/drop。**get 返回 needHeader=true 时，读完顺手用 header 写一段 ≤200 字概览。**',
+    description: '访问链网（以「核星」为中心的树）。用户问"我喜欢什么/我们经历过什么/这个项目怎么样"之类，先看链——链里常常直接有答案。action：spec（读提炼规范，发现分类/节点不对时先读它）／tree（看全貌）／get（读一条链；大链默认前3后3+中间抽样，可用 offset/limit/full）／append（往链里加节点；链不存在时建链，父链只能是核星、九个默认根或已有链，最多 4 层）／header（写链头概览，建议 ≤200 字，硬上限 500）／audit（体检：孤儿链、空链、重复节点、待补链头、链概览、测试或演示链、学习链疑似教学过程）／group（把同一项目的兄弟学习链收进一个父链：先 dryRun=true 看计划，确认后 dryRun=false + confirm=true；节点不动，只改 parent，写前备份）／move（纠错：把某条链里的指定节点移到日常等目标链；先 audit，用户明确确认后带 confirm=true）／repair（批量修复旧链条：去重 + 把所有学习链疑似教学过程移到日常；先 audit，用户确认后带 confirm=true）／merge_days（把项目链或日常链里同一天的多条节点合并成一条；先 dryRun=true 看计划，确认后 dryRun=false + confirm=true 执行，写前自动备份）／drop（只删已经空掉的测试/错链；先清空、再确认）。用户说「旧链修复/把链网过一遍」时走 spec→audit→逐链 get→计划→确认后 group/repair/move/merge_days/drop。**get 返回 needHeader=true 时，读完顺手用 header 写一段 ≤200 字概览。**',
     parameters: {
-      action: { type: 'string', required: true, description: 'spec / tree / get / append / header / audit / move / repair / merge_days / drop' },
-      name: { type: 'string', description: '链名，如「身份链」「项目链-xxx」（get/append/header/move/merge_days 必填；move 是源链）' },
-      text: { type: 'string', description: 'append：节点正文；header：新的头部概览（建议 ≤200 字，硬上限 500）' },
+      action: { type: 'string', required: true, description: 'spec / tree / get / append / header / audit / group / move / repair / merge_days / drop' },
+      name: { type: 'string', description: '链名，如「身份链」「项目链-xxx」；group 时是新建/复用的父链名，如「学习链-鲸蓝星」' },
+      text: { type: 'string', description: 'append：节点正文；header/group：新的头部概览（建议 ≤200 字，硬上限 500）' },
       who: { type: 'string', description: 'append：这条属于谁——我 / 你 / 我们' },
       type: { type: 'string', description: 'append：event（事件，永不推翻）或 state（状态，可被推翻）' },
       supersedes: { type: 'string', description: 'append 状态节点时：被推翻的旧状态关键词（如"西瓜"）' },
-      parent: { type: 'string', description: 'append 时链不存在：挂在哪个父节点下（默认「身份」；只能是核星、九个默认根或已有链）' },
+      parent: { type: 'string', description: 'append/group：父节点；append 默认「身份」，group 默认「学习」' },
+      prefix: { type: 'string', description: 'group：要收进来的兄弟链名前缀，默认等于 name（如「学习链-鲸蓝星」）' },
       offset: { type: 'number', description: 'get：从第几个节点开始（0 起）' },
       limit: { type: 'number', description: 'get：取几个节点（offset 模式默认 10，最大 50）' },
       full: { type: 'boolean', description: 'get：true 才返回全部节点（大链慎用）' },
       indices: { type: 'array', items: { type: 'number' }, description: 'move：要移动的源链节点下标（audit/get 返回的 index(indices)，最多 50 个）' },
       to: { type: 'string', description: 'move：目标链，默认「日常」；只能是已有链或九个默认根' },
       reason: { type: 'string', description: 'move：移动原因，如「教学过程，不是学习结论」' },
-      confirm: { type: 'boolean', description: 'move/repair/merge_days/drop：必须 true。先让用户确认要移动/修复/合并/删除什么，再执行' },
-      dryRun: { type: 'boolean', description: 'merge_days：默认 true，只返回合并计划；确认后传 false + confirm=true 才写链' },
+      confirm: { type: 'boolean', description: 'move/group/repair/merge_days/drop：必须 true。先让用户确认要移动/分组/修复/合并/删除什么，再执行' },
+      dryRun: { type: 'boolean', description: 'group/merge_days：默认 true，只返回计划；确认后传 false + confirm=true 才写链' },
       mode: { type: 'string', description: 'repair：all（默认，去重 + 学习链教学过程）/ learning（只移学习链）/ duplicates（只去重）' },
       dropEmptyTest: { type: 'boolean', description: 'repair：清空后顺手删掉 0 节点的测试/演示链（删前备份）' },
     } as any,
@@ -1957,12 +2626,39 @@ export function apply(ctx: Context) {
         })
       }
 
+      if (action === 'group') {
+        const g = manualGate()
+        if (!g.ok) return g
+        const parentName = String(args.name || '').trim()
+        if (!parentName) return { ok: false, error: 'group 需要 name（父链名，如「学习链-鲸蓝星」）' }
+        const rootParent = String(args.parent || '学习').trim() || '学习'
+        const prefix = String(args.prefix || parentName).trim()
+        const dryRun = args.dryRun !== false
+        if (!dryRun && args.confirm !== true) {
+          return { ok: false, error: '执行分组需要 dryRun=false + confirm=true；先看 dry-run 计划' }
+        }
+        try {
+          const r = app.chain.groupChildren(parentName, rootParent, prefix, {
+            dryRun,
+            header: String(args.text || '').trim(),
+          })
+          if (r.ok && !dryRun && r.changed) {
+            try { await app.chainSearch.buildIndex() } catch (e) { /* 向量服务不可用不影响链文件 */ }
+          }
+          return cleanJson(r)
+        } catch (e: any) {
+          return { ok: false, error: 'group 失败：' + (e && e.message ? e.message : e) }
+        }
+      }
+
       if (action === 'merge_days') {
         const g = manualGate()
         if (!g.ok) return g
         const chainName = String(args.name || '').trim()
-        if (!/^项目链[-_]/.test(chainName)) {
-          return { ok: false, error: 'merge_days 只处理「项目链-*」；不要合并其它链' }
+        const isProject = /^项目链[-_]/.test(chainName)
+        const isDaily = chainName === '日常' || /^日常[-_]/.test(chainName)
+        if (!isProject && !isDaily) {
+          return { ok: false, error: 'merge_days 只处理「项目链-*」或「日常 / 日常-*」；不要合并其它链' }
         }
         const dryRun = args.dryRun !== false
         if (!dryRun && args.confirm !== true) {
@@ -2145,7 +2841,7 @@ export function apply(ctx: Context) {
   }))
 
   // ── 公开客服知识库（私聊也能读；群聊原本就注入） ─────
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_support',
     description: '只读核星记忆的公开客服知识库（common/support-kb.md）。用户问仓库地址、怎么安装、收费、隐私、QQ 接入、旧版本，或问核星 / 格物 / 某个插件是什么、能做什么时先调用；只回答公开资料，不透露私事/私聊记忆/密钥，不把它写进记忆。',
     parameters: {} as any,
@@ -2172,7 +2868,7 @@ export function apply(ctx: Context) {
   // 一个节点一个想法；立项时从池里升格出独立项目链，原想法保留并挂 promoted_to。
   // ── 工具 8：迁移回填链网 ─────────────────────────────
   // 迁移只导 raw + 向量；旧历史补链由这个工具按批跑，先估算/预览，用户同意再写。
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_backfill',
     description: '迁移旧历史后补链网。先用 action=status 看条数/批数/token 估算，再 action=preview 看会建哪些链（不写），用户明确同意后 action=start。start 后台分批跑，可 pause/resume。只用于迁移回填，不要拿它处理日常对话；日常链由后台提炼生长。',
     parameters: {
@@ -2207,7 +2903,7 @@ export function apply(ctx: Context) {
     },
   }))
 
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_topic',
     description: '话题栈 / 创意池。想法累计 ≥5 条会自动成立“创意池-年月”链；想立项时用 promote 从池里升格成项目链（想法保留）。action：list / get / add / promote / close / merge。',
     parameters: {
@@ -2284,7 +2980,7 @@ export function apply(ctx: Context) {
   }))
 
   // ── 工具：无感自动唤醒（绑定会话 + 插件定时器）──────
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_wake',
     description: '无感自动唤醒。action：status / care / bind / unbind / enable / disable / replan。bind 支持 current（当前会话）、title（按会话名找）、id；enable 按作息排 4 个时间点，到点直接在绑定会话里醒来，不创建自动化任务。care 查关心账本（每次关心挂了什么观察、用户有没有接住、隔了多久回、回复开头 30 字、词面有没有碰到线索）。用户说“自动唤醒绑到当前会话/某某会话”“打开/关闭自动唤醒”“多叫醒我几次”“重新排时间”时调用；用户问“你之前关心过我什么/上次那事你问过没”时用 care。',
     parameters: {
@@ -3442,7 +4138,7 @@ export function apply(ctx: Context) {
   }
 
   try {
-  ctx.tools.register(defineTool({
+  registerTool(defineTool({
     name: 'memory_music',
     description: '音乐陪听：打开面板、绑定会话、读最近一首分享。用户说想边听歌边聊时（音乐陪听 / 音乐配听 / 陪我听歌），调 action=open：拉起面板并把歌尾绑到当前会话；开始陪听由用户在面板上点。工作会话不要绑。',
     parameters: {

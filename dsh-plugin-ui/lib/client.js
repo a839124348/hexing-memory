@@ -38,6 +38,23 @@ window.__ModuleLoader__.load({
       }, "QQ");
     }
 
+    function TaskIcon() {
+      return React.createElement("span", {
+        "aria-hidden": "true",
+        style: {
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: "16px",
+          height: "16px",
+          fontSize: "9px",
+          fontWeight: "700",
+          lineHeight: "1",
+          color: "#8fe3ce",
+        },
+      }, "任");
+    }
+
     function FramePage(title, src) {
       return function Page() {
         return React.createElement("div", {
@@ -87,8 +104,210 @@ window.__ModuleLoader__.load({
     }
     const MemoryPage = FramePage("核星记忆 · 总览", "http://127.0.0.1:3099/");
     const QQPage = FramePage("QQ 接入", "http://127.0.0.1:3099/qq-switch");
+    const TaskPage = FramePage("任务进度", "http://127.0.0.1:3099/task");
+
+    function ToolTrimItem(props) {
+      if (props && props.view === "summary") {
+        return React.createElement("span", null, "工具结果太长时只保留有界结果，原始内容仍在会话日志。");
+      }
+      return React.createElement("iframe", {
+        title: "工具结果裁剪",
+        src: "http://127.0.0.1:3099/tool-trim",
+        style: {
+          display: "block",
+          width: "100%",
+          height: "620px",
+          border: "0",
+          borderRadius: "10px",
+          background: "#02040b",
+        },
+      });
+    }
+
+    function installToolTrimIcon() {
+      if (typeof document === "undefined") return;
+      if (document.querySelector("style[data-jiandu-icon]")) return;
+      const svg = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none">',
+        '<rect x="7.5" y="5.5" width="6" height="25" rx="2" stroke="#6f8cff" stroke-width="2"/>',
+        '<rect x="15" y="5.5" width="6" height="25" rx="2" stroke="#6f8cff" stroke-width="2"/>',
+        '<rect x="22.5" y="5.5" width="6" height="25" rx="2" stroke="#6f8cff" stroke-width="2"/>',
+        '<path d="M7 12h22M7 24h22" stroke="#8fe3ce" stroke-width="2" stroke-linecap="round"/>',
+        '</svg>',
+      ].join("");
+      const url = "data:image/svg+xml," + encodeURIComponent(svg);
+      const style = document.createElement("style");
+      style.dataset.jianduIcon = "1";
+      style.textContent = [
+        '[data-plugin-item="hexing-tool-trim"] [class*="cardIcon"] > svg,',
+        '[data-plugin-item-detail="hexing-tool-trim"] [class*="cardIcon"] > svg { display: none; }',
+        '[data-plugin-item="hexing-tool-trim"] [class*="cardIcon"]::after,',
+        '[data-plugin-item-detail="hexing-tool-trim"] [class*="cardIcon"]::after {',
+        '  content: "";',
+        '  display: block;',
+        '  width: 36px;',
+        '  height: 36px;',
+        '  background: url("' + url + '") center / contain no-repeat;',
+        '}',
+      ].join("\n");
+      document.head.appendChild(style);
+    }
+
+    const JIANDU_API = "http://127.0.0.1:3099";
+
+    function JianduUpdateToast() {
+      const [info, setInfo] = React.useState(null);
+      const [phase, setPhase] = React.useState("idle");
+      const [message, setMessage] = React.useState("");
+      const frameRef = React.useRef(null);
+
+      React.useEffect(() => {
+        const onMessage = (event) => {
+          if (event.origin !== JIANDU_API) return;
+          const data = event.data;
+          if (!data || typeof data !== "object") return;
+          if (data.type === "jiandu-update-status") {
+            if (data.ok === false || !data.updateAvailable) return;
+            let dismissed = "";
+            try { dismissed = window.localStorage.getItem("jiandu-update-dismissed") || ""; } catch (_) { /* ignore */ }
+            if (dismissed === String(data.latest)) return;
+            setInfo(data);
+            setPhase("available");
+            return;
+          }
+          if (data.type === "jiandu-update-result") {
+            if (data.ok === false) {
+              setPhase("error");
+              setMessage(data.error || "更新失败");
+              return;
+            }
+            setInfo((previous) => ({ ...(previous || {}), ...data }));
+            setPhase("done");
+          }
+        };
+        window.addEventListener("message", onMessage);
+        return () => window.removeEventListener("message", onMessage);
+      }, []);
+
+      const bridge = React.createElement("iframe", {
+        ref: frameRef,
+        src: JIANDU_API + "/tool-trim?bridge=1",
+        title: "简牍更新检查",
+        tabIndex: -1,
+        "aria-hidden": "true",
+        style: {
+          position: "fixed",
+          left: "-9999px",
+          top: "-9999px",
+          width: "1px",
+          height: "1px",
+          opacity: 0,
+          pointerEvents: "none",
+          border: 0,
+        },
+      });
+
+      if (phase === "idle" || !info) return bridge;
+
+      const dismiss = () => {
+        try { window.localStorage.setItem("jiandu-update-dismissed", String(info.latest)); } catch (_) { /* ignore */ }
+        setPhase("idle");
+      };
+
+      const apply = () => {
+        setPhase("applying");
+        setMessage("");
+        const win = frameRef.current && frameRef.current.contentWindow;
+        if (!win) {
+          setPhase("error");
+          setMessage("更新页还没有加载好，请稍后再试");
+          return;
+        }
+        win.postMessage({ type: "jiandu-update-apply" }, JIANDU_API);
+      };
+
+      const wrap = {
+        position: "fixed",
+        right: "24px",
+        bottom: "24px",
+        zIndex: 10000,
+        width: "360px",
+        maxWidth: "calc(100vw - 32px)",
+        padding: "16px",
+        borderRadius: "14px",
+        border: "1px solid #e3e6ee",
+        background: "#ffffff",
+        color: "#1d2433",
+        boxShadow: "0 12px 36px rgba(20, 30, 60, .18)",
+        fontFamily: 'ui-sans-serif, "Microsoft YaHei", sans-serif',
+      };
+      const titleRow = { display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" };
+      const badge = {
+        display: "inline-flex", alignItems: "center", justifyContent: "center",
+        height: "20px", padding: "0 7px", borderRadius: "6px",
+        background: "rgba(111, 140, 255, .12)", color: "#4f6bd8",
+        fontSize: "11px", fontWeight: 700,
+      };
+      const title = { fontSize: "14px", fontWeight: 650 };
+      const text = { fontSize: "12px", lineHeight: 1.7, color: "#66708a" };
+      const actions = { display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "14px" };
+      const primary = {
+        border: 0, borderRadius: "8px", padding: "7px 12px", cursor: "pointer",
+        background: "#1d2433", color: "#fff", fontSize: "12px",
+      };
+      const secondary = {
+        border: "1px solid #e3e6ee", borderRadius: "8px", padding: "7px 12px",
+        cursor: "pointer", background: "#fff", color: "#66708a", fontSize: "12px",
+      };
+      const ok = { marginTop: "10px", padding: "8px 10px", borderRadius: "8px", background: "#f1f8f5", color: "#1f7a5c", fontSize: "12px", lineHeight: 1.6 };
+      const err = { marginTop: "10px", padding: "8px 10px", borderRadius: "8px", background: "#fff1f1", color: "#b64a4a", fontSize: "12px", lineHeight: 1.6, wordBreak: "break-all" };
+
+      return React.createElement(React.Fragment, null,
+        bridge,
+        React.createElement("div", { style: wrap, role: "status" },
+          React.createElement("div", { style: titleRow },
+            React.createElement("span", { style: badge }, "简牍"),
+            React.createElement("span", { style: title }, phase === "done" ? "已更新" : "发现新版本")
+          ),
+          React.createElement("div", { style: text },
+            phase === "done"
+              ? "新版本已经替换，重启 DSH 后加载。"
+              : "v" + info.current + " → v" + info.latest + "。更新前会先备份当前版本，更新后需要重启 DSH。"
+          ),
+          phase === "applying" ? React.createElement("div", { style: ok }, "正在下载并备份，请稍候…") : null,
+          phase === "done" ? React.createElement("div", { style: ok },
+            "已更新到 v" + (info.to || info.latest) + "，重启 DSH 生效。"
+            + (info.backup ? " 备份：" + info.backup : "")
+          ) : null,
+          phase === "error" ? React.createElement("div", { style: err }, message) : null,
+          React.createElement("div", { style: actions },
+            phase === "available" ? React.createElement("button", { type: "button", style: primary, onClick: apply }, "更新并备份") : null,
+            phase === "available" ? React.createElement("button", { type: "button", style: secondary, onClick: dismiss }, "稍后") : null,
+            phase === "done" ? React.createElement("button", { type: "button", style: primary, onClick: () => setPhase("idle") }, "知道了") : null,
+            phase === "error" ? React.createElement("button", { type: "button", style: secondary, onClick: dismiss }, "关闭") : null
+          )
+        )
+      );
+    }
 
     function apply(ctx) {
+      installToolTrimIcon();
+      ctx.slots.inject("shell.overlay", () => ctx.slots.register({
+        name: "shell.overlay",
+        id: "hexing-jiandu-update",
+        order: 30,
+      }, JianduUpdateToast));
+      ctx.slots.inject("plugins.item", () => ctx.slots.register({
+        name: "plugins.item",
+        id: "hexing-tool-trim",
+        order: 30,
+        label: () => "工具结果裁剪",
+      }, ToolTrimItem));
+      ctx.slots.inject("main", () => ctx.slots.register({
+        name: "main",
+        key: "hexing-task",
+        label: "任务进度",
+      }, TaskPage));
       ctx.slots.inject("main", () => ctx.slots.register({
         name: "main",
         key: "hexing-memory",
@@ -99,6 +318,12 @@ window.__ModuleLoader__.load({
         key: "hexing-qq",
         label: "QQ 接入",
       }, QQPage));
+      ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
+        name: "sidebar.panellist",
+        id: "hexing-task",
+        order: 19,
+        label: "任务进度",
+      }, TaskIcon));
       ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
         name: "sidebar.panellist",
         id: "hexing-memory",

@@ -40,6 +40,10 @@ powershell -ExecutionPolicy Bypass -File .\vector\onnx\install.ps1
 
 > 两个文件名不能改：`model.onnx` 内部引用的是 `bge-small-zh-v1.5.onnx.data`。
 
+## 2.5 可选插件要带上
+
+源码 zip 要包含 `extras/`（工具结果裁剪插件）。它不是默认加载项，但开源核星要带着；用户自己决定是否在 profile 里加。
+
 ## 3. 本地预检
 
 ```powershell

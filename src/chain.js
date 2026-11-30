@@ -651,7 +651,8 @@ class ChainStore {
   }
 
   /** 整棵树（从核星往下） */
-  tree() {    const all = this.list();
+  tree() {
+    const all = this.list();
     const byParent = new Map();
     for (const c of all) {
       if (!byParent.has(c.parent)) byParent.set(c.parent, []);
@@ -660,7 +661,15 @@ class ChainStore {
     const walk = (parent, depth) => {
       if (depth > 5) return [];
       const kids = byParent.get(parent) || [];
-      return kids.map((k) => ({ ...k, children: walk(k.name, depth + 1) }));
+      return kids.map((k) => {
+        const children = walk(k.name, depth + 1);
+        const childNodes = children.reduce((n, c) => n + (Number(c.totalNodes) || 0), 0);
+        return {
+          ...k,
+          children,
+          totalNodes: (Number(k.nodes) || 0) + childNodes,
+        };
+      });
     };
     const root = this._read('核星');
     return {
@@ -682,6 +691,106 @@ class ChainStore {
       if (full && String(full.header || '').length > MAX_HEADER) longHeader.push(c.name);
     }
     return { 总数: all.length, 孤儿链: orphans.map((c) => c.name), 空链: empty.map((c) => c.name), 头部超长: longHeader };
+  }
+
+  /**
+   * 把同一前缀下的兄弟链收进一个父链，节点内容不动。
+   * 例：学习链-鲸蓝星做饭配方、学习链-鲸蓝星农场… → 学习链-鲸蓝星
+   * 默认 dryRun=true，只返回计划；执行时先备份父链和每条子链。
+   */
+  groupChildren(parentName, rootParent = '学习', prefix = parentName, { dryRun = true, header = '' } = {}) {
+    return withWriteLock(this.root, () => {
+      const pn = String(parentName || '').trim();
+      const rp = String(rootParent || '').trim() || '学习';
+      const px = String(prefix || pn).trim();
+      if (!pn || !px) return { ok: false, error: 'parentName / prefix 不能为空' };
+      if (!this._read(rp)) return { ok: false, error: '父链不存在：' + rp };
+
+      const existing = this._read(pn);
+      if (existing && existing.parent && existing.parent !== rp) {
+        return { ok: false, error: '目标父链已存在，但挂在 ' + existing.parent + ' 下，不是 ' + rp };
+      }
+      const all = this.list();
+      const children = all.filter((r) => (
+        r.name !== pn
+        && String(r.name).startsWith(px)
+        && r.parent === rp
+      ));
+      const withKids = children.filter((r) => all.some((x) => x.parent === r.name));
+      if (withKids.length) {
+        return {
+          ok: false,
+          error: '这些链还有子链，先处理子链再分组：' + withKids.map((r) => r.name).join('、'),
+        };
+      }
+      const depth = this.checkParent(rp, 4);
+      if (!depth.ok) return { ok: false, error: depth.error || '父链层级不合法' };
+      if (depth.depth + 1 > 4) {
+        return { ok: false, error: '分组后子链会超过 4 层；请把子链并入更近的父链' };
+      }
+
+      const plan = {
+        ok: true,
+        dryRun: !!dryRun,
+        parent: pn,
+        rootParent: rp,
+        prefix: px,
+        count: children.length,
+        nodes: children.reduce((n, r) => n + (Number(r.nodes) || 0), 0),
+        children: children.map((r) => ({ name: r.name, nodes: Number(r.nodes) || 0 })),
+        backups: [],
+      };
+      if (!children.length) return plan;
+      if (dryRun) return plan;
+
+      const parentBefore = existing ? JSON.parse(JSON.stringify(existing)) : null;
+      const before = new Map();
+      for (const r of children) {
+        const c = this._read(r.name);
+        if (c) before.set(r.name, JSON.parse(JSON.stringify(c)));
+      }
+      const now = new Date().toISOString();
+      try {
+        if (existing) plan.backups.push(this._backup(pn));
+        const parentChain = existing
+          ? {
+            ...existing,
+            parent: rp,
+            updatedAt: now,
+            ...(header
+              ? { header: String(header).slice(0, MAX_HEADER), headerNodeCount: 0, headerAt: now, headerBy: 'manual' }
+              : {}),
+          }
+          : {
+            name: pn,
+            parent: rp,
+            header: String(header || '').slice(0, MAX_HEADER),
+            headerNodeCount: 0,
+            headerAt: header ? now : '',
+            headerBy: header ? 'manual' : '',
+            nodes: [],
+            createdAt: now,
+            updatedAt: now,
+          };
+        this._write(parentChain);
+        for (const r of children) {
+          const c = this._read(r.name);
+          if (!c) continue;
+          plan.backups.push(this._backup(r.name));
+          c.parent = pn;
+          c.updatedAt = now;
+          this._write(c);
+        }
+      } catch (e) {
+        // 中途失败：把已改的链恢复原样，备份仍保留。
+        try { if (parentBefore) this._write(parentBefore); } catch { /* ignore */ }
+        for (const [name, c] of before) {
+          try { this._write(c); } catch { /* ignore */ }
+        }
+        throw e;
+      }
+      return { ...plan, dryRun: false, changed: children.length };
+    });
   }
 }
 

@@ -196,6 +196,33 @@ check('旧节点未删除', !!old);
   check('超过 100 条自动分块', manyCalls === 2, 'calls=' + manyCalls);
   check('分块结果都写入', rMany.chunks === 2 && rMany.nodes === 2, JSON.stringify(rMany));
 
+  // 链头整理应作为提炼任务：prompt 带 needHeader + 最近节点，模型输出 header 后写回
+  chain.create('学习', '核星', '');
+  chain.create('学习链-头测试', '学习', '');
+  for (let i = 0; i < 5; i++) {
+    chain.append('学习链-头测试', {
+      t: '2026-11-20 1' + i + ':00', type: 'event', text: '头测试第 ' + (i + 1) + ' 条',
+    });
+  }
+  let headerPrompt = null;
+  const rHead = await refineWithLLM({
+    records,
+    chainStore: chain,
+    call: async (p) => {
+      headerPrompt = p;
+      return JSON.stringify({
+        chains: [{
+          name: '学习链-头测试', parent: '学习', header: '头测试索引：一页概览', nodes: [],
+        }],
+        topics: [],
+      });
+    },
+    fallbackT: '2026-11-07 23:31',
+  });
+  check('提炼 prompt 带 needHeader', !!headerPrompt && headerPrompt.user.includes('needHeader') && headerPrompt.user.includes('学习链-头测试'));
+  check('提炼 prompt 带最近节点', !!headerPrompt && headerPrompt.user.includes('头测试第 5 条'));
+  check('提炼写回链头', chain.get('学习链-头测试').header === '头测试索引：一页概览', JSON.stringify(rHead));
+
   console.log('\n结果：' + pass + '/' + (pass + fails.length) + ' 通过');
   if (fails.length) { console.log('失败：\n' + fails.join('\n')); process.exit(1); }
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -342,6 +342,75 @@
   .setup-hint.show { display: block; }
   .setup-hint b { color: #eef2ff; font-weight: 600; }
   .setup-hint span { color: #8fa3cc; font-size: 12px; }
+
+  /* ── 本地体检弹窗 ── */
+  .health-card { width: min(920px, 100%); }
+  .health-card h2 { margin-bottom: 10px; }
+  .health-meta { color: var(--muted); font-size: 12px; line-height: 1.7; margin-bottom: 18px; }
+  .health-meta b { color: #dfe8ff; font-weight: 600; }
+  .health-summary {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+    gap: 10px; margin-bottom: 18px;
+  }
+  .health-stat {
+    border: 1px solid var(--line); background: rgba(20, 31, 62, .55);
+    border-radius: 12px; padding: 12px 13px;
+  }
+  .health-stat b { display: block; font-size: 20px; line-height: 1.2; color: #eef4ff; margin-bottom: 5px; }
+  .health-stat span { font-size: 11px; color: var(--muted); }
+  .health-issues { display: flex; flex-direction: column; gap: 8px; margin-bottom: 18px; }
+  .health-plan { margin-bottom: 16px; }
+  .health-plan-title { font-size: 12px; color: #ffd479; margin-bottom: 8px; }
+  .health-plan-step {
+    border: 1px solid var(--line); border-left: 3px solid var(--blue);
+    border-radius: 8px; padding: 10px 12px; margin-bottom: 8px;
+    color: #c8d4f0; font-size: 12px; line-height: 1.65;
+  }
+  .health-plan-step.warn { border-left-color: var(--gold); }
+  .health-plan-step.error { border-left-color: var(--red); }
+  .health-plan-step.info { border-left-color: var(--teal); }
+  .health-plan-step b { color: #eef4ff; font-weight: 600; }
+  .health-plan-step .health-manual { color: var(--muted); font-size: 10px; margin-left: 6px; }
+  .health-plan-step .health-example {
+    margin-top: 5px; color: #9fb4ff; font-size: 11px; line-height: 1.6;
+    word-break: break-all;
+  }
+  .health-issue {
+    border: 1px solid var(--line); border-left: 3px solid var(--blue);
+    border-radius: 8px; padding: 10px 12px;
+    color: #c8d4f0; font-size: 12px; line-height: 1.65; word-break: break-word;
+  }
+  .health-issue.error { border-left-color: var(--red); }
+  .health-issue.warn { border-left-color: var(--gold); }
+  .health-issue.info { border-left-color: var(--teal); }
+  .health-issue code { color: #ffd479; font-size: 11px; }
+  .health-issue .health-msg { margin-top: 3px; color: #dfe8ff; }
+  .health-actions {
+    display: flex; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
+  .health-actions .btn:disabled { opacity: .45; cursor: default; }
+  .health-snap-kind {
+    appearance: none; background: rgba(10, 18, 40, .9); color: #dbe6ff;
+    border: 1px solid var(--line); border-radius: 8px; padding: 7px 26px 7px 10px;
+    font: inherit; font-size: 12px; cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238fa4cc' stroke-width='1.4'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 9px center;
+  }
+  .health-snap-kind:disabled { opacity: .45; cursor: default; }
+  .health-diff {
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+    margin-bottom: 14px; font-size: 12px; line-height: 1.7; color: #c8d4f0;
+    word-break: break-word;
+  }
+  .health-diff:empty { display: none; }
+  .health-diff .diff-title { color: #ffd479; margin-bottom: 5px; }
+  .health-diff .diff-bad { color: #ff9f9f; }
+  .health-diff .diff-warn { color: #e0b070; }
+  .health-diff .diff-ok { color: #8fe3ce; }
+  .health-diff .diff-line { margin-top: 3px; }
+  .health-empty { color: var(--muted); font-size: 12px; padding: 8px 0 2px; }
+
   @media (max-width: 980px) {
     .hero { grid-template-columns: 1fr; }
     .grid { grid-template-columns: repeat(2, 1fr); }
@@ -784,6 +853,7 @@
       <a class="btn" href="/heart">鱼的心路历程 →</a>
       <a class="btn" href="/voice">鱼的声音 →</a>
       <a class="btn" href="/wake">自动唤醒 →</a>
+      <button class="btn" id="healthBtn" type="button">本地体检</button>
       <button class="btn" id="refresh" type="button">刷新</button>
     </div>
   </header>
@@ -1103,6 +1173,32 @@
   </article>
 </div>
 
+<div class="note" id="healthModal" role="dialog" aria-modal="true" aria-labelledby="healthTitle" aria-hidden="true">
+  <div class="note-backdrop" id="healthBackdrop"></div>
+  <article class="note-card health-card">
+    <button class="note-close" id="healthClose" type="button" aria-label="关闭">×</button>
+    <div class="note-eyebrow">LOCAL HEALTH CHECK</div>
+    <h2 id="healthTitle">本地体检</h2>
+    <div class="health-meta" id="healthMeta">只读检查，不改记忆。点“保存报告”才会写入 common/health.json。</div>
+    <div class="health-summary" id="healthSummary"></div>
+    <div class="health-plan" id="healthPlan"></div>
+    <div class="health-actions">
+      <button class="btn" id="healthAgain" type="button">重新体检</button>
+      <button class="btn primary" id="healthSave" type="button">保存报告</button>
+      <select class="health-snap-kind" id="healthSnapKind" title="修复前存 before，改完存 after 并对比，验收后才存 baseline">
+        <option value="manual">手动快照</option>
+        <option value="before">修复前 · before</option>
+        <option value="after">修复后 · after</option>
+        <option value="baseline">基线 · baseline</option>
+      </select>
+      <button class="btn" id="healthSnap" type="button">存快照</button>
+      <button class="btn" id="healthCompare" type="button">对比上次</button>
+    </div>
+    <div class="health-diff" id="healthDiff"></div>
+    <div class="health-issues" id="healthIssues"><div class="health-empty">正在读取…</div></div>
+  </article>
+</div>
+
 <script>
 const $ = (id) => document.getElementById(id);
 const nf = new Intl.NumberFormat('zh-CN');
@@ -1283,6 +1379,335 @@ async function load() {
 $('refresh').addEventListener('click', load);
 load();
 setInterval(load, 10000);
+
+/* ── 本地体检：手动触发 tools/health-check.js，只读为主 ── */
+(function () {
+  const modal = $('healthModal');
+  if (!modal) return;
+  const summary = $('healthSummary');
+  const planEl = $('healthPlan');
+  const issues = $('healthIssues');
+  const meta = $('healthMeta');
+  const again = $('healthAgain');
+  const save = $('healthSave');
+  const snapBtn = $('healthSnap');
+  const compareBtn = $('healthCompare');
+  const snapKind = $('healthSnapKind');
+  const diffEl = $('healthDiff');
+  let busy = false;
+  let snapBusy = false;
+
+  function open() {
+    modal.classList.add('on');
+    modal.setAttribute('aria-hidden', 'false');
+    run(false);
+  }
+  function close() {
+    modal.classList.remove('on');
+    modal.setAttribute('aria-hidden', 'true');
+  }
+  function addStat(label, value, cls) {
+    const box = document.createElement('div');
+    box.className = 'health-stat' + (cls ? ' ' + cls : '');
+    const b = document.createElement('b');
+    b.textContent = (value === null || value === undefined || value === '') ? '—' : String(value);
+    const span = document.createElement('span');
+    span.textContent = label;
+    box.append(b, span);
+    summary.append(box);
+    return box;
+  }
+  function renderPlan(plan) {
+    planEl.innerHTML = '';
+    if (!Array.isArray(plan) || !plan.length) return;
+    const title = document.createElement('div');
+    title.className = 'health-plan-title';
+    title.textContent = '修复建议（先 dry-run，再确认执行）';
+    planEl.append(title);
+    plan.slice(0, 6).forEach((step, i) => {
+      const box = document.createElement('div');
+      box.className = 'health-plan-step ' + (step.severity || 'info');
+      const head = document.createElement('div');
+      const b = document.createElement('b');
+      b.textContent = (i + 1) + '. ' + (step.code || 'issue') + ' × ' + (step.count || 1);
+      const manual = document.createElement('span');
+      manual.className = 'health-manual';
+      manual.textContent = step.manual || '维护手册 §三';
+      head.append(b, manual);
+      const sug = document.createElement('div');
+      sug.textContent = step.suggestion || '先读维护手册对应章节，再做只读检查。';
+      box.append(head, sug);
+      const examples = Array.isArray(step.examples) ? step.examples : [];
+      for (const ex of examples.slice(0, 2)) {
+        const line = document.createElement('div');
+        line.className = 'health-example';
+        line.textContent = '例：' + ex;
+        box.append(line);
+      }
+      if (step.requiresConfirm) {
+        const note = document.createElement('div');
+        note.className = 'health-example';
+        note.textContent = '写操作前必须 dry-run；执行时 confirm=true。';
+        box.append(note);
+      }
+      if (step.auto) {
+        const note = document.createElement('div');
+        note.className = 'health-example';
+        note.textContent = '自动处理：这是提炼 LLM 的整理任务；等下次提炼，不需要手动逐条写。';
+        box.append(note);
+      }
+      planEl.append(box);
+    });
+  }
+  function render(r) {
+    summary.innerHTML = '';
+    planEl.innerHTML = '';
+    diffEl.innerHTML = '';
+    issues.innerHTML = '';
+    if (!r || r.missing) {
+      meta.textContent = (r && r.error) || '体检脚本不可用。';
+      const box = document.createElement('div');
+      box.className = 'health-issue warn';
+      box.textContent = '当前包缺少 tools/health-check.js；请从最新源码重新打包，或先用 tools/diagnose.js。';
+      issues.append(box);
+      return;
+    }
+    const s = r.summary || {};
+    const st = r.stats || {};
+    meta.textContent = (r.saved ? '报告已保存到 common/health.json · ' : '只读检查，不改记忆 · ')
+      + (r.ok ? (Number(s.warnings) ? '无错误，有警告 · ' : '体检通过 · ') : '体检发现问题 · ')
+      + '检查时间 ' + (r.checkedAt ? new Date(r.checkedAt).toLocaleString('zh-CN') : '—')
+      + ' · 耗时 ' + (r.durationMs ?? '—') + 'ms';
+    addStat('错误', s.errors);
+    addStat('警告', s.warnings);
+    addStat('问题合计', s.issues);
+    addStat('原文', n(st.raw && st.raw.records) + ' 条 / ' + n(st.raw && st.raw.files) + ' 天');
+    addStat('向量索引', n(st.index && st.index.items) + ' 条');
+    addStat('链网', n(st.chains && st.chains.chains) + ' 条 / ' + n(st.chains && st.chains.nodes) + ' 节点');
+    addStat('草稿待提炼', n(st.draft && st.draft.pending));
+    addStat('提炼', n(st.refine && st.refine.runs) + ' 次');
+    addStat('死信 / 待补链', n(st.refine && st.refine.dead) + ' / ' + n(st.refine && st.refine.llmPending));
+    addStat('代码死路 / 残留', n(r.code && r.code.summary && r.code.summary.issues));
+
+    renderPlan(r.repairPlan);
+    const list = Array.isArray(r.issues) ? r.issues : [];
+    const codeIssues = Number(r.code && r.code.summary && r.code.summary.issues) || 0;
+    if (codeIssues) {
+      const note = document.createElement('div');
+      note.className = 'health-empty';
+      note.textContent = '代码死路/残留：' + codeIssues + ' 项；运行 node tools/dead-path-check.js 查看（只报告，不删除）。';
+      issues.append(note);
+    }
+    if (!list.length) {
+      const ok = document.createElement('div');
+      ok.className = 'health-empty';
+      ok.textContent = '没有发现已知问题。注意：这只代表结构检查通过，不代表语义一定正确。';
+      issues.append(ok);
+      return;
+    }
+    for (const item of list) {
+      const box = document.createElement('div');
+      box.className = 'health-issue ' + (item.severity || 'info');
+      const code = document.createElement('code');
+      code.textContent = '[' + (item.severity || 'info') + '] ' + (item.code || 'issue');
+      const msg = document.createElement('div');
+      msg.className = 'health-msg';
+      msg.textContent = String(item.message || '') + (item.area ? ' · ' + item.area : '');
+      box.append(code, msg);
+      issues.append(box);
+    }
+  }
+  async function run(write) {
+    if (busy) return;
+    busy = true;
+    again.disabled = true;
+    save.disabled = true;
+    summary.innerHTML = '';
+    issues.innerHTML = '<div class="health-empty">正在体检，读取原文/索引/链网…</div>';
+    meta.textContent = write ? '正在体检并保存报告…' : '正在只读体检…';
+    try {
+      const res = await fetch('/api/health', {
+        method: write ? 'POST' : 'GET',
+        headers: write ? { 'Content-Type': 'application/json' } : undefined,
+        body: write ? JSON.stringify({ write: true }) : undefined,
+        cache: 'no-store',
+      });
+      const r = await res.json();
+      render(r);
+    } catch (e) {
+      meta.textContent = '体检请求失败：' + (e && e.message ? e.message : e);
+      issues.innerHTML = '<div class="health-issue error">没有拿到体检报告；检查 DSH/插件是否还在运行。</div>';
+    } finally {
+      busy = false;
+      again.disabled = false;
+      save.disabled = false;
+    }
+  }
+
+  function diffLine(line, cls) {
+    const d = document.createElement('div');
+    d.className = 'diff-line' + (cls ? ' ' + cls : '');
+    d.textContent = line;
+    diffEl.append(d);
+    return d;
+  }
+  function signed(v) {
+    const x = Number(v) || 0;
+    return (x > 0 ? '+' : '') + nf.format(x);
+  }
+  function snapshotSummary(s) {
+    s = s || {};
+    const dead = s.deadRefs && typeof s.deadRefs === 'object'
+      ? Object.values(s.deadRefs).reduce((sum, v) => sum + (Number(v) || 0), 0)
+      : (Number(s.deadRefs) || 0);
+    return '原文 ' + n(s.rawRecords) + ' 条 · 索引 ' + n(s.indexItems) + ' 条 · 链 '
+      + n(s.chains) + ' 条 / ' + n(s.activeNodes) + ' 节点 · 同日最大 '
+      + n(s.sameDayMax) + ' · 悬空引用 ' + n(dead);
+  }
+  async function postSnapshot(body) {
+    const res = await fetch('/api/snapshot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+    });
+    let r = null;
+    try {
+      r = await res.json();
+    } catch (e) {
+      throw new Error('接口返回非 JSON（HTTP ' + res.status + '）；重启 DSH 加载最新插件后再试');
+    }
+    if (!r) throw new Error('快照接口没有返回内容（HTTP ' + res.status + '）');
+    return { res, r };
+  }
+  async function takeSnapshot() {
+    if (snapBusy) return;
+    snapBusy = true;
+    snapBtn.disabled = true;
+    compareBtn.disabled = true;
+    if (snapKind) snapKind.disabled = true;
+    const kind = String((snapKind && snapKind.value) || 'manual');
+    diffEl.innerHTML = '';
+    diffLine('正在存快照（只存计数/hash，不存正文）…', 'diff-warn');
+    try {
+      const { res, r } = await postSnapshot({ action: 'take', kind });
+      if (!res.ok || r.ok === false) throw new Error(r.error || ('HTTP ' + res.status));
+      diffEl.innerHTML = '';
+      diffLine('已存快照 · ' + kind + (r.id ? ' · ' + r.id : ''), 'diff-ok');
+      if (r.file) diffLine('文件：' + r.file);
+      diffLine(snapshotSummary(r.summary));
+      if (kind === 'before') diffLine('修复后点“对比上次”，会自动拿最近一份 before 作基准。', 'diff-warn');
+      if (kind === 'baseline') diffLine('baseline 只作下次修复的参考，不代表永远正确。', 'diff-warn');
+    } catch (e) {
+      diffEl.innerHTML = '';
+      diffLine('快照失败：' + (e && e.message ? e.message : e), 'diff-bad');
+    } finally {
+      snapBusy = false;
+      snapBtn.disabled = false;
+      compareBtn.disabled = false;
+      if (snapKind) snapKind.disabled = false;
+    }
+  }
+  function renderDiff(r) {
+    diffEl.innerHTML = '';
+    const b = r.before || {};
+    const a = r.after || {};
+    diffLine('快照对比 · ' + (b.kind || 'before') + ' ' + time(b.createdAt)
+      + ' → ' + (a.kind || '当前') + ' ' + time(a.createdAt), 'diff-title');
+    const labels = [
+      ['rawRecords', '原文条数'], ['rawDays', '原文天数'], ['indexItems', '索引条目'],
+      ['chains', '链数量'], ['activeNodes', '有效节点'], ['sameDayMax', '同日最大节点'],
+      ['duplicateNodes', '重复节点'], ['textChars', '节点文本量'], ['maxTextChars', '最大节点文本'],
+      ['headerPending', '链头待整理'], ['emptyChains', '空链'], ['testLikeChains', '测试链'],
+      ['orphanChains', '孤儿链'], ['topicDuplicates', '话题重复'],
+      ['deadRawRefs', '悬空 raw 引用'], ['deadProjectDirs', '失效 projectDir'],
+      ['deadTopicChains', '失效 topics.chain'], ['indexOrphan', '索引孤儿'],
+    ];
+    const deltas = r.deltas || {};
+    const changed = labels.filter(([key]) => Number(deltas[key]) !== 0);
+    if (!changed.length) {
+      diffLine('结构指标没有变化。', 'diff-ok');
+    } else {
+      diffLine(changed.map(([key, label]) => label + ' ' + signed(deltas[key])).join(' · '));
+    }
+    const lists = [
+      ['unexpected', '异常（不能写 baseline）', 'diff-bad'],
+      ['suspicious', '可疑（需要抽样确认）', 'diff-warn'],
+      ['expected', '符合预期的变化', 'diff-ok'],
+    ];
+    for (const [key, title, cls] of lists) {
+      const arr = Array.isArray(r[key]) ? r[key] : [];
+      if (!arr.length) continue;
+      diffLine(title + '：', cls);
+      arr.forEach((x) => diffLine('· ' + x, cls));
+    }
+    const changes = Array.isArray(r.chainChanges) ? r.chainChanges : [];
+    if (changes.length) {
+      diffLine('变化的链（前 ' + Math.min(8, changes.length) + ' 条 / 共 ' + changes.length + '）：');
+      changes.slice(0, 8).forEach((ch) => {
+        const c = ch.changes || {};
+        const parts = [];
+        const names = {
+          activeNodes: '节点', supersededNodes: '作废节点', sameDayMax: '同日最大',
+          duplicateNodes: '重复节点', textChars: '文本量', maxTextChars: '最大节点文本',
+          refs: 'refs', missingRefs: '缺 refs', headerPending: '链头待整理',
+        };
+        for (const [k, label] of Object.entries(names)) {
+          if (c[k] !== undefined) parts.push(label + ' ' + signed(c[k]));
+        }
+        if (c.header) parts.push('链头 ' + (c.header.after ? '写入' : '丢失'));
+        if (c.empty) parts.push(c.empty.after ? '变成空链' : '不再是空链');
+        if (c.testLike) parts.push(c.testLike.after ? '变成测试链' : '不再是测试链');
+        if (c.orphan) parts.push(c.orphan.after ? '变成孤儿链' : '不再是孤儿链');
+        diffLine('· ' + ch.name + '：' + (parts.join(' · ') || '结构变化'));
+      });
+    }
+    const added = Array.isArray(r.addedChains) ? r.addedChains : [];
+    const removed = Array.isArray(r.removedChains) ? r.removedChains : [];
+    if (added.length) diffLine('新增链：' + added.slice(0, 6).join('、') + (added.length > 6 ? ' …' : ''), 'diff-warn');
+    if (removed.length) diffLine('消失链：' + removed.slice(0, 6).join('、') + (removed.length > 6 ? ' …' : ''), 'diff-warn');
+    const bad = Array.isArray(r.unexpected) ? r.unexpected.length : 0;
+    const warn = Array.isArray(r.suspicious) ? r.suspicious.length : 0;
+    if (bad) diffLine('结论：出现 ' + bad + ' 条异常，不能写 baseline。', 'diff-bad');
+    else if (warn) diffLine('结论：没有异常，但有 ' + warn + ' 条可疑，抽样确认后再写 baseline。', 'diff-warn');
+    else diffLine('结论：没有异常，可以验收后写 baseline。', 'diff-ok');
+  }
+  async function compareSnapshot() {
+    if (snapBusy) return;
+    snapBusy = true;
+    snapBtn.disabled = true;
+    compareBtn.disabled = true;
+    if (snapKind) snapKind.disabled = true;
+    diffEl.innerHTML = '';
+    diffLine('正在读取最近一份 before 快照并与当前结构对比…', 'diff-warn');
+    try {
+      const { res, r } = await postSnapshot({ action: 'compare', before: 'latest' });
+      if (!res.ok || r.error || !r.deltas) throw new Error(r.error || ('HTTP ' + res.status));
+      renderDiff(r);
+    } catch (e) {
+      diffEl.innerHTML = '';
+      diffLine('对比失败：' + (e && e.message ? e.message : e), 'diff-bad');
+      diffLine('如果还没有 before 快照：先选“修复前 · before”存一份。', 'diff-warn');
+    } finally {
+      snapBusy = false;
+      snapBtn.disabled = false;
+      compareBtn.disabled = false;
+      if (snapKind) snapKind.disabled = false;
+    }
+  }
+
+  $('healthBtn').addEventListener('click', open);
+  $('healthClose').addEventListener('click', close);
+  $('healthBackdrop').addEventListener('click', close);
+  again.addEventListener('click', () => run(false));
+  save.addEventListener('click', () => run(true));
+  snapBtn.addEventListener('click', takeSnapshot);
+  compareBtn.addEventListener('click', compareSnapshot);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modal.classList.contains('on')) close();
+  });
+  if (new URLSearchParams(location.search).get('health') === '1') setTimeout(open, 0);
+})();
 </script>
 <script>
 /* ── 开机动画：核星收束（一次性，可跳过，尊重 reduced-motion）── */

@@ -1,0 +1,34 @@
+# Changelog
+
+## 0.3.2
+
+- 版本检查优先读取 codeload 的 main 分支包，完全绕开 GitHub API 限流
+- GitHub API 和 jsDelivr 仍作为后备
+
+## 0.3.1
+
+- 更新包改用 GitHub codeload tar.gz，一次下载全部文件，避免 API 限流
+- 更新检查在 GitHub API 限流时回退 jsDelivr 版本列表
+- 核星 UI 的更新提示通过隐藏 iframe 桥接，避开页面 CSP
+- 更新成功后提示“已更新”，并显示备份路径
+
+## 0.3.0
+
+- 更新检查支持 `--apply`：检查到新版本后询问用户
+- 同意后从 GitHub 下载新文件，先备份到 `~/.dsh/jiandu-backups/`，再替换
+- 更新失败自动回滚；更新后提示重启 DSH
+- 核星 UI 增加更新提示和「更新并备份」按钮
+
+## 0.2.0
+
+- 新增 `update-check.js` / `npm run update-check`：只读检查 GitHub 仓库版本
+- README 增加「优点」和「检查更新」说明
+- `package.json` 补 repository / bugs / homepage
+- 版本比较加入单元测试
+
+## 0.1.0
+
+- 首个版本：视图层裁剪 tool 结果
+- 运行时开关 `~/.dsh/tool-result-trim.json`
+- `install.js` 一条命令安装到 DSH profile
+- 缓存对照测试通过
