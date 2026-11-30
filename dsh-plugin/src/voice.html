@@ -400,7 +400,10 @@
         }
       } catch (e) { /* ignore */ }
       await play(await r.blob());
-      setStatus(fellBack ? (note || ('已回落到 ' + used)) : '', !!fellBack);
+      const label = used === 'breeze' ? 'Breeze' : (used === 'deepseek' ? 'DeepSeek' : used);
+      setStatus(fellBack
+        ? (note || ('已回落到 ' + label))
+        : (label ? ('已由 ' + label + ' 合成') : ''), !!fellBack);
     } catch (e) {
       setStatus('合成失败：' + e, true);
     }

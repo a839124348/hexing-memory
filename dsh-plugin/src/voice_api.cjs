@@ -619,7 +619,13 @@ async function handle(req, res, url, app, rootArg) {
     const entries = heartEntries(app)
     if (!entries.length) { sendJson(res, 404, { ok: false, error: '今天还没有写心路历程' }); return }
     try {
-      sendAudio(res, await ttsAudio('今天的心路历程。\n' + entries.join('\n'), st, root))
+      const text = '今天的心路历程。\n' + entries.join('\n')
+      let instruction = ''
+      try {
+        const speechCore = require(path.join(__dirname, '..', '..', 'src', 'voice-speech.js'))
+        instruction = speechCore.inferInstruction(text)
+      } catch (e) { /* 情绪推断失败就中性读 */ }
+      sendAudio(res, await ttsAudio(text, st, root, { instructions: instruction || '自然，平稳' }))
     } catch (e) {
       sendJson(res, 502, { ok: false, error: e && e.message ? e.message : String(e) })
     }

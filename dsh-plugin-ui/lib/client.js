@@ -298,8 +298,10 @@ window.__ModuleLoader__.load({
       const [pendingAudio, setPendingAudio] = React.useState("");
       const [provider, setProvider] = React.useState("");
       const [fallback, setFallback] = React.useState(false);
+      const [marker, setMarker] = React.useState(null);
       const frameRef = React.useRef(null);
       const audioRef = React.useRef(null);
+      const markerTimer = React.useRef(null);
 
       const play = (url) => {
         try {
@@ -329,12 +331,22 @@ window.__ModuleLoader__.load({
           if (data.type === "voice-session-audio" && data.item && data.item.url) {
             if (data.item.provider) setProvider(String(data.item.provider));
             setFallback(!!data.item.fallback);
+            setMarker({
+              provider: data.item.provider === "breeze" ? "Breeze"
+                : (data.item.provider === "deepseek" ? "DeepSeek" : "语音"),
+              fallback: !!data.item.fallback,
+              note: String(data.item.note || ""),
+              text: String(data.item.text || "").replace(/\s+/g, " ").slice(0, 80),
+            });
+            if (markerTimer.current) clearTimeout(markerTimer.current);
+            markerTimer.current = setTimeout(() => setMarker(null), 6000);
             play(String(data.item.url));
           }
         };
         window.addEventListener("message", onMessage);
         return () => {
           window.removeEventListener("message", onMessage);
+          if (markerTimer.current) clearTimeout(markerTimer.current);
           if (audioRef.current) {
             try { audioRef.current.pause(); } catch (_) { /* ignore */ }
             audioRef.current = null;
@@ -428,7 +440,37 @@ window.__ModuleLoader__.load({
         },
       }, "播放") : null;
 
-      return React.createElement(React.Fragment, null, frame, button, playButton);
+      const markerEl = marker ? React.createElement("div", {
+        style: {
+          position: "fixed",
+          right: "24px",
+          bottom: "84px",
+          zIndex: 10000,
+          maxWidth: "340px",
+          padding: "8px 12px",
+          borderRadius: "10px",
+          border: "1px solid #e3e6ee",
+          background: "#fff",
+          color: "#1d2433",
+          boxShadow: "0 8px 26px rgba(20, 30, 60, .16)",
+          fontFamily: 'ui-sans-serif, "Microsoft YaHei", sans-serif',
+          fontSize: "12px",
+          lineHeight: 1.5,
+          pointerEvents: "none",
+        },
+      },
+        React.createElement("span", {
+          style: {
+            fontWeight: 700,
+            color: marker.fallback ? "#9a6a16" : "#1f7a5c",
+          },
+        }, marker.fallback ? "语音 · " + marker.provider + " 回落" : "语音 · " + marker.provider),
+        marker.text ? React.createElement("span", {
+          style: { color: "#66708a", marginLeft: "7px" },
+        }, marker.text) : null
+      ) : null;
+
+      return React.createElement(React.Fragment, null, frame, button, playButton, markerEl);
     }
 
     function apply(ctx) {
