@@ -204,6 +204,7 @@ check('普通文本不解析', parseScheduleMessage('提醒我喝水').kind === 
 check('memory-wake 算注入', isInjectedMessage({ source: { kind: 'memory-wake' } }));
 check('skill-catalog 算注入', isInjectedMessage({ source: { kind: 'skill-catalog' } }));
 check('task-mode 算注入', isInjectedMessage({ source: { kind: 'task-mode' } }));
+check('voice-mode 算注入', isInjectedMessage({ source: { kind: 'voice-mode' } }));
 check('只有 memory-wake 时没有真话', pickLastUserMessage([user('[WAKE] 简报', 'memory-wake')]) === null);
 check('memory-wake 后面的真话能选中',
   pickLastUserMessage([user('[WAKE] 简报', 'memory-wake'), user('真实发言', 'human')]).text === '真实发言');

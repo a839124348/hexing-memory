@@ -290,8 +290,142 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function VoiceSessionToggle(props) {
+      const sessionId = String((props && props.sessionId) || "");
+      const [enabled, setEnabled] = React.useState(false);
+      const [phase, setPhase] = React.useState("loading");
+      const [message, setMessage] = React.useState("");
+      const [pendingAudio, setPendingAudio] = React.useState("");
+      const frameRef = React.useRef(null);
+      const audioRef = React.useRef(null);
+
+      const play = (url) => {
+        try {
+          if (audioRef.current) audioRef.current.pause();
+          const audio = new Audio(url);
+          audioRef.current = audio;
+          audio.play().then(() => setPendingAudio("")).catch(() => setPendingAudio(url));
+        } catch (_) {
+          setPendingAudio(url);
+        }
+      };
+
+      React.useEffect(() => {
+        if (!sessionId) return undefined;
+        const onMessage = (event) => {
+          if (event.origin !== JIANDU_API) return;
+          const data = event.data;
+          if (!data || data.session !== sessionId) return;
+          if (data.type === "voice-session-state") {
+            setEnabled(!!data.enabled);
+            setPhase("ready");
+            setMessage(data.error ? String(data.error) : "");
+            return;
+          }
+          if (data.type === "voice-session-audio" && data.item && data.item.url) {
+            play(String(data.item.url));
+          }
+        };
+        window.addEventListener("message", onMessage);
+        return () => {
+          window.removeEventListener("message", onMessage);
+          if (audioRef.current) {
+            try { audioRef.current.pause(); } catch (_) { /* ignore */ }
+            audioRef.current = null;
+          }
+        };
+      }, [sessionId]);
+
+      if (!sessionId) return null;
+
+      const toggle = () => {
+        const win = frameRef.current && frameRef.current.contentWindow;
+        if (!win) {
+          setPhase("error");
+          setMessage("语音桥接还没加载好");
+          return;
+        }
+        const next = !enabled;
+        setEnabled(next);
+        setMessage("");
+        win.postMessage({ type: "voice-session-toggle", enabled: next }, JIANDU_API);
+      };
+
+      const frame = React.createElement("iframe", {
+        ref: frameRef,
+        src: JIANDU_API + "/voice-session?session=" + encodeURIComponent(sessionId),
+        title: "语音会话桥接",
+        tabIndex: -1,
+        "aria-hidden": "true",
+        style: {
+          position: "fixed",
+          left: "-9999px",
+          top: "-9999px",
+          width: "1px",
+          height: "1px",
+          opacity: 0,
+          pointerEvents: "none",
+          border: 0,
+        },
+      });
+
+      const button = React.createElement("button", {
+        type: "button",
+        onClick: toggle,
+        title: message || "本会话语音朗读：只读模型引号里的台词",
+        style: {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "5px",
+          border: "1px solid #e3e6ee",
+          background: "#fff",
+          color: enabled ? "#1f7a5c" : "#66708a",
+          borderRadius: "8px",
+          padding: "4px 8px",
+          fontSize: "12px",
+          cursor: "pointer",
+          fontFamily: "inherit",
+          opacity: phase === "loading" ? 0.6 : 1,
+        },
+      },
+        React.createElement("span", {
+          "aria-hidden": "true",
+          style: {
+            width: "6px",
+            height: "6px",
+            borderRadius: "50%",
+            background: enabled ? "#37b98b" : "#b9c0cf",
+          },
+        }),
+        "语音 " + (enabled ? "开" : "关")
+      );
+
+      const playButton = pendingAudio ? React.createElement("button", {
+        type: "button",
+        onClick: () => play(pendingAudio),
+        style: {
+          border: "1px solid #e3e6ee",
+          background: "#fff",
+          color: "#4f6bd8",
+          borderRadius: "8px",
+          padding: "4px 8px",
+          fontSize: "12px",
+          cursor: "pointer",
+          fontFamily: "inherit",
+          marginLeft: "4px",
+        },
+      }, "播放") : null;
+
+      return React.createElement(React.Fragment, null, frame, button, playButton);
+    }
+
     function apply(ctx) {
       installToolTrimIcon();
+      ctx.slots.inject("conversation.session.header.utilities", () => ctx.slots.register({
+        name: "conversation.session.header.utilities",
+        id: "hexing-voice-session",
+        order: 20,
+      }, VoiceSessionToggle));
       ctx.slots.inject("shell.overlay", () => ctx.slots.register({
         name: "shell.overlay",
         id: "hexing-jiandu-update",

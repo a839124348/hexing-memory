@@ -31,7 +31,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const APP_NAME = '核星记忆'
 const APP_NAME_EN = 'Hexing Memory'
 // 版本号单一来源：dsh-plugin/package.json；读不到再退回常量
-let APP_VERSION = '0.5.2'
+let APP_VERSION = '0.5.3'
 try {
   const pkg = require(path.join(__dirname, '..', 'package.json'))
   if (pkg && pkg.version) APP_VERSION = String(pkg.version)
@@ -53,6 +53,10 @@ const CORE_DIR = process.env.MEMORY_CORE || path.join(__dirname, '..', '..', 'sr
 
 // 注入标记：用来判断上下文里是否已有常识层
 const COMMON_MARK = '<!-- memory-system:common -->'
+const VOICE_MARK = '<!-- voice-mode:header -->'
+const VOICE_INSTRUCTION = VOICE_MARK + `
+本会话开启了语音朗读。语音只朗读角色真正说出口的台词，所以请把台词统一放进中文引号“...”里；
+旁白、动作、场景、括号说明、工具结果、系统内容都不要放进引号。没有引号的内容不会被朗读。`
 
 // 群聊策略（2026-11-24 定）：
 // - 群聊是水文，内容不进主记忆；压缩可全丢。
@@ -1135,6 +1139,7 @@ function startViewer(ctx: any, app: MemoryApp, embedService?: any, backfill?: an
         '/': 'dashboard.html', '/dashboard': 'dashboard.html',
         '/heart': 'heart.html',
         '/voice': 'voice.html',
+        '/voice-session': 'voice-session.html',
         '/wake': 'wake.html',
         '/qq-groups': 'qq-groups.html',
         '/qq-switch': 'qq-switch.html',
@@ -1449,7 +1454,7 @@ function historyHasSeed(agent: any): boolean {
   return false
 }
 
-function historyHasCommon(agent: any): boolean {
+function historyHasMark(agent: any, mark: string): boolean {
   try {
     const s = agent && agent.session
     if (!s || !s.surface || !Array.isArray(s.surface.nodes)) return false
@@ -1460,10 +1465,18 @@ function historyHasCommon(agent: any): boolean {
       const ev = s.eventAt(nodes[i])
       if (!ev || ev.type !== 'user/message') continue
       const msg = s.surface.deriveEventMessage(ev)
-      if (msg && textOf(msg).includes(COMMON_MARK)) return true
+      if (msg && textOf(msg).includes(mark)) return true
     }
   } catch (e) { /* 读不到就算了 */ }
   return false
+}
+
+function historyHasCommon(agent: any): boolean {
+  return historyHasMark(agent, COMMON_MARK)
+}
+
+function historyHasVoice(agent: any): boolean {
+  return historyHasMark(agent, VOICE_MARK)
 }
 
 /** 从消息 content 里取纯文本 */
@@ -3447,6 +3460,27 @@ export function apply(ctx: Context) {
   }
 
   /**
+   * 只把「明确说出口的台词」送去 TTS。
+   * 语音开关、全局语音开关、Breeze/DeepSeek key 缺一不可；失败只记日志，不影响回复。
+   */
+  async function maybeSpeak(text: string, cid: string, streamKey: string) {
+    try {
+      if (isGroupSession(cid)) return
+      const voice = require(path.join(__dirname, 'voice_api.cjs'))
+      const speechCore = require(path.join(CORE_DIR, 'voice-speech.js'))
+      const st = voice._test.readState(DATA_ROOT)
+      if (!st || !st.enabled) return
+      if (!voice._test.sessionVoiceEnabled(DATA_ROOT, cid)) return
+      const speech = speechCore.extractSpeech(text)
+      if (!speech) return
+      const out = await voice._test.ttsAudio(speech, st, DATA_ROOT)
+      voice._test.writeVoiceOut(DATA_ROOT, cid, streamKey || ('voice-' + Date.now().toString(36)), out.buf, out.mime, speech, out.provider)
+    } catch (e: any) {
+      console.warn('[memory-system] 会话语音合成失败：' + (e && e.message ? e.message : e))
+    }
+  }
+
+  /**
    * 记一条 AI 回复（来自旁听流）。
    * 单独一个函数，不走 autoCapture——因为 autoCapture 只收 user 消息
    * （messages 里的 assistant 混着 reasoning，不可信），两者规则不同。
@@ -3485,6 +3519,7 @@ export function apply(ctx: Context) {
       }
       if (isWake) wakeCore.noteWakeReply(DATA_ROOT, cleaned)
       maybeRefine()
+      setImmediate(() => { maybeSpeak(cleaned, cid, streamKey).catch(() => {}) })
     } catch (e) {
       console.error('[memory-system] 记录 AI 回复失败：', e)
     }
@@ -3791,6 +3826,23 @@ export function apply(ctx: Context) {
           console.log('[memory-system][实验] 种子对话已注入 ' + seeds.length + ' 条 -> ' + agentSid)
         }
       }
+
+      // 会话语音：只在开启时注入一次台词格式说明。
+      // 语音只读引号里的内容，所以模型需要知道「说出口的话放引号」。
+      try {
+        const voice = require(path.join(__dirname, 'voice_api.cjs'))
+        if (agentSid && voice._test.sessionVoiceEnabled(DATA_ROOT, agentSid)) {
+          const hasVoice = outList.some((m: any) => textOf(m).includes(VOICE_MARK)) || historyHasVoice(agent)
+          if (!hasVoice) {
+            outList = [{
+              role: 'user',
+              id: 'voice-mode-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+              content: [{ type: 'text', text: VOICE_INSTRUCTION }],
+              source: { kind: 'voice-mode', form: 'notice', summary: '语音朗读模式' },
+            }, ...outList]
+          }
+        }
+      } catch (e) { /* 语音注入失败不影响对话 */ }
 
       // 同一步里已有常识层就不重复插（工具循环里会多次进 pre-step）；
       // 历史里已有也不插（常识层会作为 user/message 留在会话里，

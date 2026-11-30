@@ -1,0 +1,50 @@
+/**
+ * 鱼的声音 · 台词提取单测
+ * 跑法：node test/unit-voice-speech.js
+ */
+const assert = require('assert');
+const { extractSpeech } = require('../src/voice-speech.js');
+
+let pass = 0;
+let fail = 0;
+function ok(label, fn) {
+  try { fn(); pass++; console.log('PASS ' + label); }
+  catch (e) { fail++; console.log('FAIL ' + label + ' —— ' + e.message); }
+}
+
+ok('只读中文引号里的台词，场景不读', () => {
+  const text = '（她靠在窗边，雨声很轻）\n“你回来了。”\n（她转过身）\n“饭在锅里。”';
+  assert.equal(extractSpeech(text), '你回来了。\n饭在锅里。');
+});
+
+ok('中文直角引号和书名引号', () => {
+  assert.equal(extractSpeech('「别走。」\n『我在。』'), '别走。\n我在。');
+});
+
+ok('引号里的括号动作也剥掉', () => {
+  assert.equal(extractSpeech('“（笑）好啊。”'), '好啊。');
+});
+
+ok('没有引号时退到“说：”后面的句子', () => {
+  assert.equal(extractSpeech('她轻声说：我在。\n窗外下雨。'), '我在。');
+});
+
+ok('没有台词返回空字符串', () => {
+  assert.equal(extractSpeech('（她看着窗外，没有说话）'), '');
+});
+
+ok('代码块不读', () => {
+  assert.equal(extractSpeech('```js\nconsole.log("x")\n```\n“好。”'), '好。');
+});
+
+ok('英文引号台词', () => {
+  assert.equal(extractSpeech('She smiles. "I missed you."'), 'I missed you.');
+});
+
+ok('最多 2000 字', () => {
+  const text = '“' + '啊'.repeat(3000) + '”';
+  assert.equal(extractSpeech(text).length, 2000);
+});
+
+console.log('\n结果：' + pass + '/' + (pass + fail) + ' 通过');
+process.exit(fail ? 1 : 0);

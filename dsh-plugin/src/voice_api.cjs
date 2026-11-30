@@ -16,6 +16,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
+const crypto = require('node:crypto')
 
 const DEEPSEEK_VOICES = ['stella', 'tide']
 const DEEPSEEK_TTS = 'https://api.deepseek.com/v1/tools/tts'
@@ -79,6 +80,110 @@ function saveKeyFile(root, name, value) {
 
 function clearKeyFile(root, name) {
   try { fs.rmSync(path.join(root, name), { force: true }) } catch (e) { /* ignore */ }
+}
+
+function sessionKey(sid) {
+  return String(sid || '').trim().replace(/^dsh:/, '')
+}
+
+function sessionsPath(root) {
+  return path.join(root, 'voice-sessions.json')
+}
+
+function readSessions(root) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(sessionsPath(root), 'utf8'))
+    return raw && raw.sessions && typeof raw.sessions === 'object' ? raw.sessions : {}
+  } catch (e) {
+    return {}
+  }
+}
+
+function writeSessions(root, sessions) {
+  fs.mkdirSync(root, { recursive: true })
+  const file = sessionsPath(root)
+  const tmp = file + '.tmp-' + process.pid + '-' + Date.now().toString(36)
+  fs.writeFileSync(tmp, JSON.stringify({ version: 1, sessions }, null, 2), 'utf8')
+  fs.renameSync(tmp, file)
+}
+
+/** 这个会话是否开启语音朗读。 */
+function sessionVoiceEnabled(root, sid) {
+  const key = sessionKey(sid)
+  if (!key) return false
+  const row = readSessions(root)[key]
+  return !!(row && row.enabled)
+}
+
+function setSessionVoice(root, sid, enabled) {
+  const key = sessionKey(sid)
+  if (!key) throw new Error('缺少 session')
+  const sessions = readSessions(root)
+  sessions[key] = { enabled: !!enabled, updatedAt: new Date().toISOString() }
+  writeSessions(root, sessions)
+  return sessions[key]
+}
+
+function outDir(root, sid) {
+  const key = sessionKey(sid) || 'unknown'
+  const hash = crypto.createHash('sha1').update(key).digest('hex').slice(0, 16)
+  return path.join(root, 'voice-out', hash)
+}
+
+function lastOut(root, sid) {
+  try {
+    const meta = JSON.parse(fs.readFileSync(path.join(outDir(root, sid), 'last.json'), 'utf8'))
+    if (!meta || !meta.id || !meta.file) return null
+    const file = path.join(outDir(root, sid), path.basename(meta.file))
+    if (!fs.existsSync(file)) return null
+    return { ...meta, file }
+  } catch (e) {
+    return null
+  }
+}
+
+function sessionVoiceState(root, sid) {
+  const last = lastOut(root, sid)
+  return {
+    enabled: sessionVoiceEnabled(root, sid),
+    lastId: last ? String(last.id) : '',
+  }
+}
+
+/** 合成完一条台词后落盘；界面通过 /api/voice/session/out 取。 */
+function writeVoiceOut(root, sid, streamId, buf, mime, text, provider) {
+  if (!buf || !buf.length) throw new Error('空音频')
+  const dir = outDir(root, sid)
+  fs.mkdirSync(dir, { recursive: true })
+  const id = String(streamId || Date.now().toString(36))
+  const ext = /wav/i.test(String(mime || '')) ? 'wav' : 'mp3'
+  const file = crypto.createHash('sha1').update(id).digest('hex').slice(0, 16) + '.' + ext
+  fs.writeFileSync(path.join(dir, file), buf)
+  const meta = {
+    id,
+    file,
+    mime: mime || (ext === 'wav' ? 'audio/wav' : 'audio/mpeg'),
+    text: String(text || '').slice(0, 2000),
+    provider: String(provider || ''),
+    at: new Date().toISOString(),
+  }
+  const tmp = path.join(dir, 'last.json.tmp-' + process.pid)
+  fs.writeFileSync(tmp, JSON.stringify(meta, null, 2), 'utf8')
+  fs.renameSync(tmp, path.join(dir, 'last.json'))
+  try {
+    const files = fs.readdirSync(dir)
+      .filter((x) => /\.(mp3|wav)$/i.test(x))
+      .map((x) => ({ x, t: fs.statSync(path.join(dir, x)).mtimeMs }))
+      .sort((a, b) => b.t - a.t)
+    for (const old of files.slice(20)) fs.rmSync(path.join(dir, old.x), { force: true })
+  } catch (e) { /* 清理失败不影响播放 */ }
+  return meta
+}
+
+function audioFile(root, sid, id) {
+  const last = lastOut(root, sid)
+  if (!last || String(last.id) !== String(id)) return null
+  return last
 }
 
 /** 只接受 http(s) 地址；空/写错时回到官方地址，避免把网页地址塞进模型字段。 */
@@ -336,6 +441,73 @@ function sendAudio(res, out) {
 async function handle(req, res, url, app, rootArg) {
   const root = dataRoot(rootArg)
 
+  // ── 会话语音开关 / 朗读结果 ──────────────────────────
+  if (url.pathname === '/api/voice/session') {
+    const sid = String(url.searchParams.get('session') || '').trim()
+    if (req.method === 'GET') {
+      if (!sid) { sendJson(res, 400, { ok: false, error: '缺少 session' }); return }
+      sendJson(res, 200, { ok: true, ...sessionVoiceState(root, sid) })
+      return
+    }
+    if (req.method === 'POST') {
+      try {
+        const body = await readBody(req)
+        const bodySid = String((body && body.session) || sid || '').trim()
+        if (!bodySid) throw new Error('缺少 session')
+        setSessionVoice(root, bodySid, !!(body && body.enabled))
+        sendJson(res, 200, { ok: true, ...sessionVoiceState(root, bodySid) })
+      } catch (e) {
+        sendJson(res, 400, { ok: false, error: e && e.message ? e.message : String(e) })
+      }
+      return
+    }
+    sendJson(res, 405, { ok: false, error: 'method not allowed' })
+    return
+  }
+
+  if (url.pathname === '/api/voice/session/out') {
+    const sid = String(url.searchParams.get('session') || '').trim()
+    if (!sid) { sendJson(res, 400, { ok: false, error: '缺少 session' }); return }
+    const after = String(url.searchParams.get('after') || '')
+    const last = lastOut(root, sid)
+    if (!last || String(last.id) === after) {
+      sendJson(res, 200, { ok: true, item: null, lastId: last ? String(last.id) : '' })
+      return
+    }
+    sendJson(res, 200, {
+      ok: true,
+      item: {
+        id: String(last.id),
+        text: String(last.text || ''),
+        provider: String(last.provider || ''),
+        at: String(last.at || ''),
+        url: '/api/voice/session/audio?session=' + encodeURIComponent(sid)
+          + '&id=' + encodeURIComponent(String(last.id)),
+        mime: String(last.mime || 'audio/mpeg'),
+      },
+      lastId: String(last.id),
+    })
+    return
+  }
+
+  if (url.pathname === '/api/voice/session/audio') {
+    const sid = String(url.searchParams.get('session') || '').trim()
+    const id = String(url.searchParams.get('id') || '').trim()
+    const audio = sid && id ? audioFile(root, sid, id) : null
+    if (!audio) { res.statusCode = 404; res.end('not found'); return }
+    try {
+      const buf = fs.readFileSync(audio.file)
+      res.setHeader('Content-Type', audio.mime || 'audio/mpeg')
+      res.setHeader('Content-Length', String(buf.length))
+      res.setHeader('Cache-Control', 'no-store')
+      res.end(buf)
+    } catch (e) {
+      res.statusCode = 500
+      res.end('audio read failed')
+    }
+    return
+  }
+
   if (url.pathname === '/api/voice') {
     const st = readState(root)
     if (req.method === 'GET') {
@@ -443,5 +615,5 @@ async function handle(req, res, url, app, rootArg) {
 module.exports = {
   handle,
   // 单测用；生产路径只走 handle
-  _test: { readState, writeState, ttsAudio, chunkText, statePath, readyOf, deepseekKey, breezeKey, normalizeBreezeBase, normalizeBreezeModel, saveKeyFile, clearKeyFile },
+  _test: { readState, writeState, ttsAudio, chunkText, statePath, readyOf, deepseekKey, breezeKey, normalizeBreezeBase, normalizeBreezeModel, saveKeyFile, clearKeyFile, sessionKey, sessionVoiceEnabled, setSessionVoice, sessionVoiceState, writeVoiceOut, lastOut, audioFile },
 }

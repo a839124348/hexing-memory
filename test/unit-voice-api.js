@@ -25,7 +25,7 @@ process.env.USERPROFILE = fakeHome;
 process.env.HOME = fakeHome;
 
 const { _test } = require('../dsh-plugin/src/voice_api.cjs');
-const { readState, writeState, ttsAudio, chunkText, statePath, readyOf } = _test;
+const { readState, writeState, ttsAudio, chunkText, statePath, readyOf, sessionVoiceEnabled, setSessionVoice, writeVoiceOut, lastOut } = _test;
 
 let pass = 0;
 let fail = 0;
@@ -181,6 +181,14 @@ function writeKeys({ deepseek, breeze }) {
     assert.equal(readState(root).enabled, false);
   });
 
+  await ok('会话语音开关按 session 保存，dsh: 前缀归一', async () => {
+    assert.equal(sessionVoiceEnabled(root, 'session-x'), false);
+    setSessionVoice(root, 'dsh:session-x', true);
+    assert.equal(sessionVoiceEnabled(root, 'session-x'), true);
+    setSessionVoice(root, 'session-x', false);
+    assert.equal(sessionVoiceEnabled(root, 'dsh:session-x'), false);
+  });
+
   // —— 路由层：页面依赖的字段和回落头必须真的出去 ——
   function fakeRes() {
     const headers = {};
@@ -198,6 +206,24 @@ function writeKeys({ deepseek, breeze }) {
   }
   const { handle } = require('../dsh-plugin/src/voice_api.cjs');
   const fakeUrl = (p) => new URL('http://127.0.0.1:3099' + p);
+
+  await ok('会话语音 out/audio 路由', async () => {
+    const buf = Buffer.from('MP3-DATA');
+    writeVoiceOut(root, 'session-say', 'id-1', buf, 'audio/mpeg', '“你好。”', 'deepseek');
+    const last = lastOut(root, 'session-say');
+    assert.equal(last.id, 'id-1');
+    const res = fakeRes();
+    await handle({ method: 'GET', on() {} }, res, fakeUrl('/api/voice/session/out?session=session-say&after='), null, root);
+    const j = JSON.parse(res.body.toString('utf8'));
+    assert.equal(j.ok, true);
+    assert.equal(j.item.id, 'id-1');
+    assert.ok(j.item.url.includes('/api/voice/session/audio'));
+    const audioRes = fakeRes();
+    await handle({ method: 'GET', on() {} }, audioRes, fakeUrl('/api/voice/session/audio?session=session-say&id=id-1'), null, root);
+    assert.equal(audioRes.statusCode, 0);
+    assert.equal(audioRes.headers['content-type'], 'audio/mpeg');
+    assert.equal(audioRes.body.toString('utf8'), 'MP3-DATA');
+  });
 
   await ok('GET /api/voice 带出 provider/配置状态', async () => {
     writeKeys({ deepseek: 'sk_test', breeze: 'brz_test' });

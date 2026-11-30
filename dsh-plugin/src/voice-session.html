@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>语音会话桥接</title>
+<style>html,body{display:none}</style>
+</head>
+<body>
+<script>
+(() => {
+  const session = new URLSearchParams(location.search).get('session') || '';
+  let enabled = false;
+  let lastId = '';
+  let timer = null;
+
+  const post = (type, payload) => {
+    try { window.parent.postMessage({ type, session, ...(payload || {}) }, '*'); } catch (_) { /* ignore */ }
+  };
+  const json = async (url, opt) => {
+    const r = await fetch(url, opt);
+    const j = await r.json();
+    if (!r.ok || !j || j.ok === false) throw new Error((j && j.error) || ('HTTP ' + r.status));
+    return j;
+  };
+  const start = () => {
+    if (timer) return;
+    timer = setInterval(poll, 1500);
+  };
+  const stop = () => {
+    if (timer) { clearInterval(timer); timer = null; }
+  };
+  const applyState = (j) => {
+    enabled = !!j.enabled;
+    if (enabled) lastId = j.lastId || lastId;
+    post('voice-session-state', { enabled, lastId });
+    if (enabled) start(); else stop();
+  };
+  async function poll() {
+    if (!enabled || !session) return;
+    try {
+      const j = await json('/api/voice/session/out?session=' + encodeURIComponent(session)
+        + '&after=' + encodeURIComponent(lastId));
+      if (j.item) {
+        lastId = j.item.id;
+        post('voice-session-audio', {
+          item: { ...j.item, url: new URL(j.item.url, location.origin).href },
+        });
+      }
+    } catch (_) { /* 下一轮再试 */ }
+  }
+  async function toggle(next) {
+    try {
+      const j = await json('/api/voice/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session, enabled: !!next }),
+      });
+      applyState(j);
+    } catch (e) {
+      post('voice-session-state', { enabled, error: e && e.message ? e.message : String(e) });
+    }
+  }
+  window.addEventListener('message', (event) => {
+    if (event.source !== window.parent) return;
+    if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(String(event.origin || ''))) return;
+    const data = event.data;
+    if (!data || typeof data !== 'object') return;
+    if (data.type === 'voice-session-toggle') toggle(!!data.enabled);
+  });
+  (async () => {
+    if (!session) { post('voice-session-state', { enabled: false, error: '缺少 session' }); return; }
+    try {
+      applyState(await json('/api/voice/session?session=' + encodeURIComponent(session)));
+    } catch (e) {
+      post('voice-session-state', { enabled: false, error: e && e.message ? e.message : String(e) });
+    }
+  })();
+})();
+</script>
+</body>
+</html>
