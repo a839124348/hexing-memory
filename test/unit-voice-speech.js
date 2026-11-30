@@ -48,6 +48,15 @@ ok('隐藏语气提示：提取为 instructions，且不进台词', () => {
   assert.equal(out.instruction, '刚睡醒，声音沙哑，语速慢，带困意');
 });
 
+ok('导演式长指令完整保留，不混进台词', () => {
+  const text = '“别走……”\n<!-- voice: 请以极度动情、快要哭出来又急切想挽留的状态演绎提供的文本。配音要求：呼吸急促凌乱，字句间交织着短促的发声，声线明显颤抖；语速偏快且断续；音调起伏剧烈；结尾用急切、略带埋怨的口吻催促。 -->';
+  const out = extractVoice(text);
+  assert.equal(out.speech, '别走……');
+  assert.ok(out.instruction.startsWith('请以极度动情'), out.instruction);
+  assert.ok(out.instruction.includes('呼吸急促凌乱'), out.instruction);
+  assert.ok(out.instruction.includes('结尾用急切'), out.instruction);
+});
+
 ok('没有语气提示时 instruction 为空', () => {
   const out = extractVoice('“好。”');
   assert.equal(out.speech, '好。');
