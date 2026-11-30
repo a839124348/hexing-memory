@@ -65,6 +65,22 @@ function breezeKeyInfo(root) {
   return { source: breezeKey(root) ? 'file' : '', file }
 }
 
+/** 把页面填的 key 写到数据目录；只写本机，不回传页面。 */
+function saveKeyFile(root, name, value) {
+  const key = String(value || '').trim()
+  if (!key) throw new Error('Key 为空')
+  if (key.length > 4096) throw new Error('Key 太长')
+  fs.mkdirSync(root, { recursive: true })
+  const file = path.join(root, name)
+  fs.writeFileSync(file, key + '\n', { encoding: 'utf8', mode: 0o600 })
+  try { fs.chmodSync(file, 0o600) } catch (e) { /* Windows 可能不支持 */ }
+  return file
+}
+
+function clearKeyFile(root, name) {
+  try { fs.rmSync(path.join(root, name), { force: true }) } catch (e) { /* ignore */ }
+}
+
 /** 只接受 http(s) 地址；空/写错时回到官方地址，避免把网页地址塞进模型字段。 */
 function normalizeBreezeBase(value) {
   const raw = String(value || '').trim().replace(/\/+$/, '')
@@ -340,6 +356,19 @@ async function handle(req, res, url, app, rootArg) {
     }
     if (req.method === 'POST') {
       const body = await readBody(req)
+      let keyAction = ''
+      try {
+        if (body && typeof body.breeze_key === 'string' && body.breeze_key.trim()) {
+          saveKeyFile(root, 'breeze-key.txt', body.breeze_key)
+          keyAction = 'saved'
+        } else if (body && body.breeze_key_clear === true) {
+          clearKeyFile(root, 'breeze-key.txt')
+          keyAction = 'cleared'
+        }
+      } catch (e) {
+        sendJson(res, 400, { ok: false, error: e && e.message ? e.message : String(e) })
+        return
+      }
       const st2 = writeState(root, body)
       const keyInfo = breezeKeyInfo(root)
       sendJson(res, 200, {
@@ -351,6 +380,7 @@ async function handle(req, res, url, app, rootArg) {
         breeze_key_source: keyInfo.source,
         breeze_key_file: keyInfo.file || path.join(root, 'breeze-key.txt'),
         breeze_base_default: BREEZE_API,
+        key_action: keyAction,
       })
       return
     }
@@ -413,5 +443,5 @@ async function handle(req, res, url, app, rootArg) {
 module.exports = {
   handle,
   // 单测用；生产路径只走 handle
-  _test: { readState, writeState, ttsAudio, chunkText, statePath, readyOf, deepseekKey, breezeKey, normalizeBreezeBase, normalizeBreezeModel },
+  _test: { readState, writeState, ttsAudio, chunkText, statePath, readyOf, deepseekKey, breezeKey, normalizeBreezeBase, normalizeBreezeModel, saveKeyFile, clearKeyFile },
 }

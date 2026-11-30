@@ -79,6 +79,13 @@
     padding:10px 12px;font:inherit;font-size:13px;
   }
   .field select{cursor:pointer}
+  .key-row{display:flex;gap:8px;align-items:stretch}
+  .key-row input{flex:1;min-width:0}
+  .key-row button{
+    flex:none;border:1px solid var(--line);background:rgba(255,255,255,.05);color:#dfe6f2;
+    border-radius:10px;padding:0 12px;font-size:12px;cursor:pointer;
+  }
+  .key-row button:hover{border-color:rgba(99,232,214,.4);color:var(--mint)}
   .field-hint{font-size:11px;color:var(--dim);line-height:1.7;margin-top:5px}
   .field-hint code{color:#cfe0ff;font-family:ui-monospace,monospace;font-size:11px;word-break:break-all}
   .advanced{margin-top:14px;border-top:1px dashed var(--line);padding-top:10px}
@@ -131,7 +138,17 @@
 
     <div class="row" id="rowBreeze" style="display:block">
       <div class="label">Breeze 设置</div>
-      <div class="hint">按下面四项填。第二项是模型名，不是 API 地址。</div>
+      <div class="hint">按下面几项填。模型是模型名，不是 API 地址。</div>
+
+      <div class="field">
+        <div class="field-label"><b>API Key</b><span>必填</span></div>
+        <div class="key-row">
+          <input id="breezeKey" type="password" autocomplete="new-password" placeholder="粘贴 Breeze API Key（保存后不回显）">
+          <button id="breezeKeySave" type="button">保存</button>
+          <button id="breezeKeyClear" type="button">清除</button>
+        </div>
+        <div class="field-hint">保存到数据目录的 <code>breeze-key.txt</code>；只写本机，不会回传页面。保存后立即生效。</div>
+      </div>
 
       <div class="field">
         <div class="field-label"><b>Voice ID</b><span>必填</span></div>
@@ -242,8 +259,8 @@
       keyState.textContent = 'Key：已读取（' + (state.breeze_key_source === 'env' ? '环境变量 BREEZE_API_KEY' : 'breeze-key.txt') + '）';
     } else {
       keyState.className = 'key-state bad';
-      keyState.textContent = 'Key：未读取。把 key 放进 ' + (state.breeze_key_file || '数据目录的 breeze-key.txt')
-        + '，或设置 BREEZE_API_KEY，然后重启 DSH。';
+      keyState.textContent = 'Key：未读取。可以在上面粘贴保存，或把 key 放进 ' + (state.breeze_key_file || '数据目录的 breeze-key.txt')
+        + '，或设置 BREEZE_API_KEY。';
     }
 
     const notice = $('notice');
@@ -251,9 +268,9 @@
     if (!state.enabled) {
       msg = '';   // 没开就不提示配置，免得像报错
     } else if (isBreeze && !state.breeze_configured && !state.deepseek_configured) {
-      msg = 'Breeze 还没配 key：把 key 放到 ' + (state.breeze_key_file || '数据目录的 breeze-key.txt') + '（或设 BREEZE_API_KEY），再重启 DSH。';
+      msg = 'Breeze 还没配 key：在下面 API Key 里粘贴并点保存，或设置 BREEZE_API_KEY。';
     } else if (isBreeze && !state.breeze_configured) {
-      msg = 'Breeze 没配 key，现在会全部回落到 DeepSeek。要用 Breeze 就把 key 放到 breeze-key.txt，再重启 DSH。';
+      msg = 'Breeze 没配 key，现在会全部回落到 DeepSeek。在下面 API Key 里粘贴并保存即可用 Breeze。';
     } else if (isBreeze && !state.breeze_voice_id) {
       msg = 'Breeze 的 Voice ID 还没填：去工作台选一个音色，把 voc_ 或 brz_ 开头的 id 粘到上面。没填之前会回落到 DeepSeek。';
     } else if (!isBreeze && !state.deepseek_configured) {
@@ -276,6 +293,44 @@
       if (j && j.ok) state = j;
     } catch (e) { /* ignore */ }
     apply();
+  }
+
+  async function saveBreezeKey() {
+    const key = $('breezeKey').value.trim();
+    if (!key) { setStatus('先粘贴 Breeze API Key', true); return; }
+    try {
+      const r = await fetch('/api/voice', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ breeze_key: key }),
+      });
+      const j = await r.json();
+      if (!r.ok || !j || j.ok === false) throw new Error((j && j.error) || ('HTTP ' + r.status));
+      if (j.key_action !== 'saved') throw new Error('当前后端还没支持页面保存 Key，请重启 DSH 后再试');
+      state = Object.assign(state, j);
+      $('breezeKey').value = '';
+      setStatus('Breeze Key 已保存，立即生效', false);
+      apply();
+    } catch (e) {
+      setStatus('保存 Key 失败：' + (e && e.message ? e.message : e), true);
+    }
+  }
+
+  async function clearBreezeKey() {
+    if (!window.confirm('清除本机的 Breeze Key？如果还设置了 BREEZE_API_KEY 环境变量，那个仍会生效。')) return;
+    try {
+      const r = await fetch('/api/voice', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ breeze_key_clear: true }),
+      });
+      const j = await r.json();
+      if (!r.ok || !j || j.ok === false) throw new Error((j && j.error) || ('HTTP ' + r.status));
+      if (j.key_action !== 'cleared') throw new Error('当前后端还没支持页面清除 Key，请重启 DSH 后再试');
+      state = Object.assign(state, j);
+      setStatus('已清除 Breeze Key', false);
+      apply();
+    } catch (e) {
+      setStatus('清除 Key 失败：' + (e && e.message ? e.message : e), true);
+    }
   }
 
   async function save() {
@@ -352,6 +407,8 @@
     $(id).onchange = save;
     $(id).onblur = save;
   });
+  $('breezeKeySave').onclick = saveBreezeKey;
+  $('breezeKeyClear').onclick = clearBreezeKey;
   $('previewBtn').onclick = () => {
     const text = $('previewText').value.trim();
     if (!text) { setStatus('先写一句试听文本', true); return; }

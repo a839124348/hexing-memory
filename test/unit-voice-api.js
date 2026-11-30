@@ -217,6 +217,27 @@ function writeKeys({ deepseek, breeze }) {
     assert.ok(j.breeze_key_file.endsWith('breeze-key.txt'), j.breeze_key_file);
   });
 
+  await ok('POST /api/voice 保存 Breeze Key，不回显', async () => {
+    writeKeys({});
+    const res = fakeRes();
+    await handle(fakeReq({ breeze_key: 'brz_new_key' }), res, fakeUrl('/api/voice'), null, root);
+    const j = JSON.parse(res.body.toString('utf8'));
+    assert.equal(j.ok, true);
+    assert.equal(j.breeze_configured, true);
+    assert.equal(j.key_action, 'saved');
+    assert.ok(!JSON.stringify(j).includes('brz_new_key'), '响应不能带回 key');
+    assert.equal(fs.readFileSync(path.join(root, 'breeze-key.txt'), 'utf8').trim(), 'brz_new_key');
+  });
+
+  await ok('POST /api/voice 清除 Breeze Key', async () => {
+    const res = fakeRes();
+    await handle(fakeReq({ breeze_key_clear: true }), res, fakeUrl('/api/voice'), null, root);
+    const j = JSON.parse(res.body.toString('utf8'));
+    assert.equal(j.ok, true);
+    assert.equal(j.key_action, 'cleared');
+    assert.equal(fs.existsSync(path.join(root, 'breeze-key.txt')), false);
+  });
+
   await ok('preview 回落时响应头带 X-Voice-Fallback=1', async () => {
     writeKeys({ deepseek: 'sk_test', breeze: 'brz_test' });
     writeState(root, { enabled: true, provider: 'breeze', breeze_voice_id: 'voc_x' });
