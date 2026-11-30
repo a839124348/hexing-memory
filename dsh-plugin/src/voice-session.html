@@ -12,6 +12,7 @@
   let enabled = false;
   let lastId = '';
   let timer = null;
+  let polling = false;
 
   const post = (type, payload) => {
     try { window.parent.postMessage({ type, session, ...(payload || {}) }, '*'); } catch (_) { /* ignore */ }
@@ -36,7 +37,8 @@
     if (enabled) start(); else stop();
   };
   async function poll() {
-    if (!enabled || !session) return;
+    if (!enabled || !session || polling) return;
+    polling = true;
     try {
       const j = await json('/api/voice/session/out?session=' + encodeURIComponent(session)
         + '&after=' + encodeURIComponent(lastId));
@@ -47,6 +49,7 @@
         });
       }
     } catch (_) { /* 下一轮再试 */ }
+    finally { polling = false; }
   }
   async function toggle(next) {
     try {

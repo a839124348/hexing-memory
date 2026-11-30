@@ -301,6 +301,65 @@ function chunkText(text, max) {
   return out.filter((x) => x.trim())
 }
 
+/** 读 16-bit PCM WAV；Breeze/DeepSeek 都返回 RIFF WAVE。 */
+function parseWav(buf) {
+  if (!buf || buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF'
+    || buf.toString('ascii', 8, 12) !== 'WAVE') {
+    throw new Error('不是有效的 WAV')
+  }
+  let offset = 12
+  let fmt = null
+  let pcm = null
+  while (offset + 8 <= buf.length) {
+    const id = buf.toString('ascii', offset, offset + 4)
+    const size = buf.readUInt32LE(offset + 4)
+    const body = offset + 8
+    if (body + size > buf.length) break
+    if (id === 'fmt ') {
+      fmt = {
+        audioFormat: buf.readUInt16LE(body),
+        channels: buf.readUInt16LE(body + 2),
+        sampleRate: buf.readUInt32LE(body + 4),
+        bits: buf.readUInt16LE(body + 14),
+      }
+    } else if (id === 'data') {
+      pcm = buf.subarray(body, body + size)
+    }
+    offset = body + size + (size % 2)
+  }
+  if (!fmt || !pcm) throw new Error('WAV 缺少 fmt/data')
+  return { fmt, pcm }
+}
+
+function wavSilence(fmt, seconds) {
+  const bytes = Math.max(0, Math.round(fmt.sampleRate * fmt.channels * (fmt.bits / 8) * seconds))
+  return Buffer.alloc(bytes)
+}
+
+function buildWav(pcm, fmt) {
+  const header = Buffer.alloc(44)
+  header.write('RIFF', 0, 'ascii')
+  header.writeUInt32LE(36 + pcm.length, 4)
+  header.write('WAVE', 8, 'ascii')
+  header.write('fmt ', 12, 'ascii')
+  header.writeUInt32LE(16, 16)
+  header.writeUInt16LE(fmt.audioFormat || 1, 20)
+  header.writeUInt16LE(fmt.channels, 22)
+  header.writeUInt32LE(fmt.sampleRate, 24)
+  header.writeUInt32LE(fmt.sampleRate * fmt.channels * (fmt.bits / 8), 28)
+  header.writeUInt16LE(fmt.channels * (fmt.bits / 8), 32)
+  header.writeUInt16LE(fmt.bits, 34)
+  header.write('data', 36, 'ascii')
+  header.writeUInt32LE(pcm.length, 40)
+  return Buffer.concat([header, pcm])
+}
+
+/** 末尾补 0.4 秒静音，避免播放器在最后一个字上提前结束。 */
+function padWavTail(buf, seconds = 0.4) {
+  const wav = parseWav(buf)
+  return buildWav(Buffer.concat([wav.pcm, wavSilence(wav.fmt, seconds)]), wav.fmt)
+}
+
 async function ttsDeepseek(text, voice, root) {
   const key = deepseekKey(root)
   if (!key) throw new Error('没读到 DEEPSEEK_API_KEY')
@@ -322,7 +381,9 @@ async function ttsDeepseek(text, voice, root) {
   }
   const buf = Buffer.from(await r.arrayBuffer())
   if (!buf.length) throw new Error('TTS 返回空音频')
-  return { buf, mime: 'audio/wav' }
+  let padded = buf
+  try { padded = padWavTail(buf, 0.4) } catch (e) { /* 非标准 WAV 就不补 */ }
+  return { buf: padded, mime: 'audio/wav' }
 }
 
 function breezeError(status, body) {
@@ -349,10 +410,11 @@ async function ttsBreeze(text, st, root, override = {}) {
   const chunks = chunkText(String(text || ''), BREEZE_CHUNK)
   if (!chunks.length) throw new Error('要念的文本为空')
 
-  const bufs = []
+  const parts = []
+  let fmt = null
   for (const chunk of chunks) {
     const url = base + '/text-to-speech/' + encodeURIComponent(voiceId)
-      + '?output_format=' + (chunks.length > 1 ? 'mp3_24000_128' : 'mp3')
+      + '?output_format=wav_24000'
     const r = await fetch(url, {
       method: 'POST',
       headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
@@ -372,10 +434,13 @@ async function ttsBreeze(text, st, root, override = {}) {
     }
     const buf = Buffer.from(await r.arrayBuffer())
     if (!buf.length) throw new Error('Breeze 返回空音频')
-    bufs.push(buf)
+    const wav = parseWav(buf)
+    if (!fmt) fmt = wav.fmt
+    if (parts.length) parts.push(wavSilence(fmt, 0.25))
+    parts.push(wav.pcm)
   }
-  // 同参数 mp3 直接字节拼接可播；只有一块时就是原始返回
-  return { buf: bufs.length === 1 ? bufs[0] : Buffer.concat(bufs), mime: 'audio/mpeg' }
+  parts.push(wavSilence(fmt, 0.4))
+  return { buf: buildWav(Buffer.concat(parts), fmt), mime: 'audio/wav' }
 }
 
 /**

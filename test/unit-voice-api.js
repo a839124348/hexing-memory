@@ -37,6 +37,28 @@ async function ok(label, fn) {
 // —— 网络桩 ——
 const calls = [];
 let breezeStatus = 200;
+function makeWav(text) {
+  const sampleRate = 24000;
+  const channels = 1;
+  const bits = 16;
+  const seconds = Math.max(0.05, String(text || '').length * 0.05);
+  const pcm = Buffer.alloc(Math.round(sampleRate * channels * (bits / 8) * seconds));
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * channels * (bits / 8), 28);
+  header.writeUInt16LE(channels * (bits / 8), 32);
+  header.writeUInt16LE(bits, 34);
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
 function stubFetch() {
   global.fetch = async (url, opt) => {
     calls.push({ url: String(url), opt });
@@ -45,7 +67,7 @@ function stubFetch() {
         return { ok: false, status: breezeStatus, text: async () => 'stub-error' };
       }
       const body = JSON.parse(opt.body);
-      return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('MP3:' + body.text) };
+      return { ok: true, status: 200, arrayBuffer: async () => makeWav(body.text) };
     }
     return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('WAV:stub') };
   };
@@ -95,7 +117,7 @@ function writeKeys({ deepseek, breeze }) {
     const out = await ttsAudio(long, st, root);
     assert.equal(out.provider, 'breeze');
     assert.equal(out.fallback, false);
-    assert.equal(out.mime, 'audio/mpeg');
+    assert.equal(out.mime, 'audio/wav');
     assert.ok(calls.length >= 2, '应该切成多块，实际 ' + calls.length);
     for (const c of calls) {
       assert.ok(c.url.startsWith('https://api.breeze.blue/v1/text-to-speech/voc_abc123'), c.url);

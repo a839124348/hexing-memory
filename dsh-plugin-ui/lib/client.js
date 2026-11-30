@@ -299,6 +299,7 @@ window.__ModuleLoader__.load({
       const [provider, setProvider] = React.useState("");
       const [fallback, setFallback] = React.useState(false);
       const [marker, setMarker] = React.useState(null);
+      const [lastAudio, setLastAudio] = React.useState(null);
       const frameRef = React.useRef(null);
       const audioRef = React.useRef(null);
       const markerTimer = React.useRef(null);
@@ -331,6 +332,7 @@ window.__ModuleLoader__.load({
           if (data.type === "voice-session-audio" && data.item && data.item.url) {
             if (data.item.provider) setProvider(String(data.item.provider));
             setFallback(!!data.item.fallback);
+            setLastAudio({ url: String(data.item.url) });
             setMarker({
               provider: data.item.provider === "breeze" ? "Breeze"
                 : (data.item.provider === "deepseek" ? "DeepSeek" : "语音"),
@@ -440,6 +442,23 @@ window.__ModuleLoader__.load({
         },
       }, "播放") : null;
 
+      const replayButton = lastAudio && enabled ? React.createElement("button", {
+        type: "button",
+        onClick: () => play(lastAudio.url),
+        title: "重播上一条语音",
+        style: {
+          border: "1px solid #e3e6ee",
+          background: "#fff",
+          color: "#1f7a5c",
+          borderRadius: "8px",
+          padding: "4px 8px",
+          fontSize: "12px",
+          cursor: "pointer",
+          fontFamily: "inherit",
+          marginLeft: "4px",
+        },
+      }, "重播") : null;
+
       const markerEl = marker ? React.createElement("div", {
         style: {
           position: "fixed",
@@ -470,7 +489,7 @@ window.__ModuleLoader__.load({
         }, marker.text) : null
       ) : null;
 
-      return React.createElement(React.Fragment, null, frame, button, playButton, markerEl);
+      return React.createElement(React.Fragment, null, frame, button, playButton, replayButton, markerEl);
     }
 
     function apply(ctx) {
