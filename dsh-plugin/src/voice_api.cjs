@@ -333,7 +333,8 @@ async function ttsBreeze(text, st, root, override = {}) {
   if (!voiceId) throw new Error('还没填 Breeze 的 voice_id（去 Breeze 工作台选一个音色，复制 voc_ 或 brz_ 开头的 id）')
   const model = normalizeBreezeModel(st.breeze_model)
   const base = normalizeBreezeBase(st.breeze_base)
-  const instructions = String((override && override.instructions) || st.breeze_instructions || '').trim()
+  const hasOverride = !!(override && Object.prototype.hasOwnProperty.call(override, 'instructions'))
+  const instructions = String(hasOverride ? (override.instructions || '') : (st.breeze_instructions || '')).trim()
 
   const chunks = chunkText(String(text || ''), BREEZE_CHUNK)
   if (!chunks.length) throw new Error('要念的文本为空')

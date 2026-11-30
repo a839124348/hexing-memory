@@ -31,7 +31,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const APP_NAME = '核星记忆'
 const APP_NAME_EN = 'Hexing Memory'
 // 版本号单一来源：dsh-plugin/package.json；读不到再退回常量
-let APP_VERSION = '0.5.5'
+let APP_VERSION = '0.5.6'
 try {
   const pkg = require(path.join(__dirname, '..', 'package.json'))
   if (pkg && pkg.version) APP_VERSION = String(pkg.version)
@@ -3477,7 +3477,7 @@ export function apply(ctx: Context) {
       const parsed = speechCore.extractVoice(text)
       if (!parsed.speech) return
       const out = await voice._test.ttsAudio(parsed.speech, st, DATA_ROOT,
-        parsed.instruction ? { instructions: parsed.instruction } : {})
+        { instructions: parsed.instruction || '' })
       voice._test.writeVoiceOut(DATA_ROOT, cid, streamKey || ('voice-' + Date.now().toString(36)), out.buf, out.mime, parsed.speech, out.provider)
     } catch (e: any) {
       console.warn('[memory-system] 会话语音合成失败：' + (e && e.message ? e.message : e))

@@ -75,14 +75,19 @@ function splitVoiceCue(text) {
 function inferInstruction(text) {
   const s = String(text || '')
   const cues = []
-  const add = (re, cue) => { if (re.test(s)) cues.push(cue) }
-  add(/刚醒|睡醒|迷迷糊糊|困|打哈欠|睁不开|没睡醒/, '刚睡醒，声音沙哑，语速慢，带困意')
-  add(/哽咽|哭|泪|抽泣|鼻音/, '带哭腔，声音发颤')
-  add(/生气|发怒|怒|咬牙|压着/, '压着怒气，语气冷')
-  add(/笑|笑意|弯了弯|轻笑/, '带笑意，语气轻松')
-  add(/低声|轻声|悄悄|耳语/, '低声，轻柔')
-  add(/急|喘|跑|慌/, '语速偏快，带喘息')
-  add(/累|疲惫|叹气/, '疲惫，语速慢')
+  const add = (cue) => cues.push(cue)
+  const shy = /害羞|娇羞|脸红|耳根|低下头|不好意思|扭捏|羞涩|局促/.test(s)
+  const smile = /笑|笑意|弯了弯|轻笑/.test(s)
+
+  // 害羞/娇羞优先；这类场景里的“笑”通常是抿嘴/不好意思，不按开朗处理。
+  if (shy) add('害羞，声音轻，语速偏慢，带一点娇羞')
+  if (/刚醒|睡醒|迷迷糊糊|困|打哈欠|睁不开|没睡醒/.test(s)) add('刚睡醒，声音沙哑，语速慢，带困意')
+  if (/哽咽|哭|泪|抽泣|鼻音/.test(s)) add('带哭腔，声音发颤')
+  if (/生气|发怒|怒|咬牙|压着/.test(s)) add('压着怒气，语气冷')
+  if (/低声|轻声|悄悄|耳语|小声/.test(s)) add('低声，轻柔')
+  if (smile && !shy) add('带笑意，语气轻松')
+  if (/急|喘|跑|慌/.test(s)) add('语速偏快，带喘息')
+  if (/累|疲惫|叹气/.test(s)) add('疲惫，语速慢')
   return cues.slice(0, 2).join('，')
 }
 

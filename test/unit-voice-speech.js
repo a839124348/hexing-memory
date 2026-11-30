@@ -67,6 +67,13 @@ ok('模型写了提示时优先用提示', () => {
   assert.equal(out.instruction, '压抑着怒气，语气冷');
 });
 
+ok('害羞场景优先娇羞，不按开朗笑处理', () => {
+  const text = '她脸红了，低下头，抿着嘴笑了一下。\n“别说了。”';
+  const out = extractVoice(text);
+  assert.ok(out.instruction.includes('害羞'), out.instruction);
+  assert.ok(!out.instruction.includes('带笑意'), out.instruction);
+});
+
 ok('最多 2000 字', () => {
   const text = '“' + '啊'.repeat(3000) + '”';
   assert.equal(extractSpeech(text).length, 2000);
