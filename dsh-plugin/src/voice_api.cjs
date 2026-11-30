@@ -147,11 +147,13 @@ function sessionVoiceState(root, sid) {
   return {
     enabled: sessionVoiceEnabled(root, sid),
     lastId: last ? String(last.id) : '',
+    provider: last ? String(last.provider || '') : '',
+    fallback: !!(last && last.fallback),
   }
 }
 
 /** 合成完一条台词后落盘；界面通过 /api/voice/session/out 取。 */
-function writeVoiceOut(root, sid, streamId, buf, mime, text, provider) {
+function writeVoiceOut(root, sid, streamId, buf, mime, text, provider, extra = {}) {
   if (!buf || !buf.length) throw new Error('空音频')
   const dir = outDir(root, sid)
   fs.mkdirSync(dir, { recursive: true })
@@ -165,6 +167,8 @@ function writeVoiceOut(root, sid, streamId, buf, mime, text, provider) {
     mime: mime || (ext === 'wav' ? 'audio/wav' : 'audio/mpeg'),
     text: String(text || '').slice(0, 2000),
     provider: String(provider || ''),
+    fallback: !!extra.fallback,
+    note: String(extra.note || '').slice(0, 300),
     at: new Date().toISOString(),
   }
   const tmp = path.join(dir, 'last.json.tmp-' + process.pid)
@@ -491,6 +495,8 @@ async function handle(req, res, url, app, rootArg) {
         id: String(last.id),
         text: String(last.text || ''),
         provider: String(last.provider || ''),
+        fallback: !!last.fallback,
+        note: String(last.note || ''),
         at: String(last.at || ''),
         url: '/api/voice/session/audio?session=' + encodeURIComponent(sid)
           + '&id=' + encodeURIComponent(String(last.id)),

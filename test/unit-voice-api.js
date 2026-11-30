@@ -239,14 +239,17 @@ function writeKeys({ deepseek, breeze }) {
 
   await ok('会话语音 out/audio 路由', async () => {
     const buf = Buffer.from('MP3-DATA');
-    writeVoiceOut(root, 'session-say', 'id-1', buf, 'audio/mpeg', '“你好。”', 'deepseek');
+    writeVoiceOut(root, 'session-say', 'id-1', buf, 'audio/mpeg', '“你好。”', 'deepseek', { fallback: true, note: 'Breeze 失败' });
     const last = lastOut(root, 'session-say');
     assert.equal(last.id, 'id-1');
+    assert.equal(last.fallback, true);
     const res = fakeRes();
     await handle({ method: 'GET', on() {} }, res, fakeUrl('/api/voice/session/out?session=session-say&after='), null, root);
     const j = JSON.parse(res.body.toString('utf8'));
     assert.equal(j.ok, true);
     assert.equal(j.item.id, 'id-1');
+    assert.equal(j.item.provider, 'deepseek');
+    assert.equal(j.item.fallback, true);
     assert.ok(j.item.url.includes('/api/voice/session/audio'));
     const audioRes = fakeRes();
     await handle({ method: 'GET', on() {} }, audioRes, fakeUrl('/api/voice/session/audio?session=session-say&id=id-1'), null, root);

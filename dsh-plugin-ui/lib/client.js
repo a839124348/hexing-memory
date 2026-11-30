@@ -296,6 +296,8 @@ window.__ModuleLoader__.load({
       const [phase, setPhase] = React.useState("loading");
       const [message, setMessage] = React.useState("");
       const [pendingAudio, setPendingAudio] = React.useState("");
+      const [provider, setProvider] = React.useState("");
+      const [fallback, setFallback] = React.useState(false);
       const frameRef = React.useRef(null);
       const audioRef = React.useRef(null);
 
@@ -320,9 +322,13 @@ window.__ModuleLoader__.load({
             setEnabled(!!data.enabled);
             setPhase("ready");
             setMessage(data.error ? String(data.error) : "");
+            if (data.provider) setProvider(String(data.provider));
+            setFallback(!!data.fallback);
             return;
           }
           if (data.type === "voice-session-audio" && data.item && data.item.url) {
+            if (data.item.provider) setProvider(String(data.item.provider));
+            setFallback(!!data.item.fallback);
             play(String(data.item.url));
           }
         };
@@ -369,17 +375,23 @@ window.__ModuleLoader__.load({
         },
       });
 
+      const providerLabel = provider === "breeze" ? "Breeze" : (provider === "deepseek" ? "DeepSeek" : "");
+      const label = "语音 " + (enabled ? "开" : "关")
+        + (enabled && providerLabel ? " · " + providerLabel + (fallback ? " 回落" : "") : "");
+
       const button = React.createElement("button", {
         type: "button",
         onClick: toggle,
-        title: message || "本会话语音朗读：只读模型引号里的台词",
+        title: message || (fallback
+          ? "Breeze 失败，已回落 DeepSeek；只读模型引号里的台词"
+          : "本会话语音朗读：只读模型引号里的台词"),
         style: {
           display: "inline-flex",
           alignItems: "center",
           gap: "5px",
           border: "1px solid #e3e6ee",
           background: "#fff",
-          color: enabled ? "#1f7a5c" : "#66708a",
+          color: enabled ? (fallback ? "#9a6a16" : "#1f7a5c") : "#66708a",
           borderRadius: "8px",
           padding: "4px 8px",
           fontSize: "12px",
@@ -394,10 +406,10 @@ window.__ModuleLoader__.load({
             width: "6px",
             height: "6px",
             borderRadius: "50%",
-            background: enabled ? "#37b98b" : "#b9c0cf",
+            background: enabled ? (fallback ? "#e0a84f" : "#37b98b") : "#b9c0cf",
           },
         }),
-        "语音 " + (enabled ? "开" : "关")
+        label
       );
 
       const playButton = pendingAudio ? React.createElement("button", {

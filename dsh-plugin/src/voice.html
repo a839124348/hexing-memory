@@ -89,7 +89,7 @@
   .field-hint{font-size:11px;color:var(--dim);line-height:1.7;margin-top:5px}
   .field-hint code{color:#cfe0ff;font-family:ui-monospace,monospace;font-size:11px;word-break:break-all}
   .advanced{margin-top:14px;border-top:1px dashed var(--line);padding-top:10px}
-  .advanced summary{cursor:pointer;color:var(--muted);font-size:12px}
+  .advanced-title{color:#cfd8e6;font-size:13px;font-weight:650;margin-bottom:4px}
   .key-state{
     margin-top:14px;padding:10px 12px;border-radius:10px;color:var(--muted);font-size:12px;line-height:1.7;
     background:rgba(255,255,255,.03);border:1px solid var(--line);word-break:break-all;
@@ -171,8 +171,8 @@
         <div class="field-hint">试听/读日记的默认语气；会话语音优先用当轮场景和隐藏提示。例如：温柔，轻声。</div>
       </div>
 
-      <details class="advanced">
-        <summary>高级：API 地址 / 情绪跟随强度（一般不用改）</summary>
+      <div class="advanced">
+        <div class="advanced-title">高级设置</div>
         <div class="field">
           <div class="field-label"><b>情绪跟随强度 guidance_scale</b><span>默认 2</span></div>
           <input id="breezeGuidance" type="number" min="1" max="10" step="0.5" placeholder="2">
@@ -183,7 +183,7 @@
           <input id="breezeBase" placeholder="https://api.breeze.blue/v1">
           <div class="field-hint">官方地址：<code>https://api.breeze.blue/v1</code>。只有走代理时才改；不要填到模型里。</div>
         </div>
-      </details>
+      </div>
 
       <div class="key-state" id="breezeKeyState">Key：读取中…</div>
     </div>

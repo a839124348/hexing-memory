@@ -32,7 +32,7 @@
   const applyState = (j) => {
     enabled = !!j.enabled;
     if (enabled) lastId = j.lastId || lastId;
-    post('voice-session-state', { enabled, lastId });
+    post('voice-session-state', { enabled, lastId, provider: j.provider || '', fallback: !!j.fallback });
     if (enabled) start(); else stop();
   };
   async function poll() {
