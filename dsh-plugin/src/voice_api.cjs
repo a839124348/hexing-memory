@@ -219,6 +219,7 @@ function readState(root) {
     breeze_voice_id: typeof v.breeze_voice_id === 'string' ? v.breeze_voice_id.trim().slice(0, 80) : '',
     breeze_model: normalizeBreezeModel(v.breeze_model),
     breeze_base: normalizeBreezeBase(v.breeze_base),
+    breeze_guidance: Math.min(10, Math.max(1, Number(v.breeze_guidance) || 2)),
     breeze_instructions: typeof v.breeze_instructions === 'string' ? v.breeze_instructions.trim().slice(0, 300) : '',
   }
 }
@@ -234,6 +235,10 @@ function writeState(root, patch) {
   }
   if (patch && typeof patch.breeze_base === 'string') {
     cur.breeze_base = normalizeBreezeBase(patch.breeze_base)
+  }
+  if (patch && patch.breeze_guidance !== undefined) {
+    const n = Number(patch.breeze_guidance)
+    cur.breeze_guidance = Number.isFinite(n) ? Math.min(10, Math.max(1, n)) : 2
   }
   if (patch && typeof patch.breeze_instructions === 'string') {
     cur.breeze_instructions = patch.breeze_instructions.trim().slice(0, 300)
@@ -334,7 +339,8 @@ async function ttsBreeze(text, st, root, override = {}) {
   const model = normalizeBreezeModel(st.breeze_model)
   const base = normalizeBreezeBase(st.breeze_base)
   const hasOverride = !!(override && Object.prototype.hasOwnProperty.call(override, 'instructions'))
-  const instructions = String(hasOverride ? (override.instructions || '') : (st.breeze_instructions || '')).trim()
+  const instructions = String(hasOverride ? (override.instructions || '') : (st.breeze_instructions || '')).trim().slice(0, 1000)
+  const guidance = Math.min(10, Math.max(1, Number(override && override.guidance_scale) || Number(st.breeze_guidance) || 2))
 
   const chunks = chunkText(String(text || ''), BREEZE_CHUNK)
   if (!chunks.length) throw new Error('要念的文本为空')
@@ -351,7 +357,7 @@ async function ttsBreeze(text, st, root, override = {}) {
         ...(model ? { model_id: model } : {}),
         ...(instructions ? {
           instructions,
-          voice_settings: { guidance_scale: 4.0 },
+          voice_settings: { guidance_scale: guidance },
         } : {}),
       }),
     })

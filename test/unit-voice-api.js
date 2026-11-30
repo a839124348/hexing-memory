@@ -164,7 +164,7 @@ function writeKeys({ deepseek, breeze }) {
     assert.equal(out.provider, 'breeze');
     const b = JSON.parse(calls[0].opt.body);
     assert.equal(b.instructions, '刚睡醒，声音沙哑，语速慢');
-    assert.equal(b.voice_settings.guidance_scale, 4);
+    assert.equal(b.voice_settings.guidance_scale, 2);
   });
 
   await ok('会话语音空 instructions 不回落全局', async () => {

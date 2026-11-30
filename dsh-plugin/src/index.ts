@@ -31,7 +31,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const APP_NAME = '核星记忆'
 const APP_NAME_EN = 'Hexing Memory'
 // 版本号单一来源：dsh-plugin/package.json；读不到再退回常量
-let APP_VERSION = '0.5.6'
+let APP_VERSION = '0.5.7'
 try {
   const pkg = require(path.join(__dirname, '..', 'package.json'))
   if (pkg && pkg.version) APP_VERSION = String(pkg.version)
@@ -53,13 +53,15 @@ const CORE_DIR = process.env.MEMORY_CORE || path.join(__dirname, '..', '..', 'sr
 
 // 注入标记：用来判断上下文里是否已有常识层
 const COMMON_MARK = '<!-- memory-system:common -->'
-const VOICE_MARK = '<!-- voice-mode:header:v2 -->'
+const VOICE_MARK = '<!-- voice-mode:header:v3 -->'
 const VOICE_INSTRUCTION = VOICE_MARK + `
 本会话开启了语音朗读。语音只朗读角色真正说出口的台词，所以请把台词统一放进中文引号“...”里；
 旁白、动作、场景、括号说明、工具结果、系统内容都不要放进引号。没有引号的内容不会被朗读。
-每轮回复最后另起一行写一条隐藏语气提示：
-<!-- voice: 这轮台词的语气/情绪/语速，例如：刚睡醒，声音沙哑，语速慢，带困意 -->
-这条提示不会朗读，也不要放进引号；没有特别情绪时写“自然”。`
+每轮回复最后另起一行写一条隐藏表演提示，用正文同语言写一句自然语言，包含 2-3 个方向：
+处境、意图、情绪强度、语速停顿、身体或声音状态。不要写互相矛盾的方向，不要承诺精确时长。
+例如：<!-- voice: 轻声说，像是不好意思让他听清，带着一点害羞和迟疑，语速偏慢，句尾放轻 -->
+或者：<!-- voice: 刚睡醒，声音有点哑，语速慢，带着没完全清醒的困意，句子之间留一点停顿 -->
+这条提示不会朗读，也不要放进引号；没有特别情绪时写“自然，平稳”。`
 
 // 群聊策略（2026-11-24 定）：
 // - 群聊是水文，内容不进主记忆；压缩可全丢。

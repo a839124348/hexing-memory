@@ -167,12 +167,17 @@
 
       <div class="field">
         <div class="field-label"><b>表演指令 instructions</b><span>可选</span></div>
-        <input id="breezeNotes" placeholder="温柔，活泼">
+        <input id="breezeNotes" placeholder="自然，平稳">
         <div class="field-hint">试听/读日记的默认语气；会话语音优先用当轮场景和隐藏提示。例如：温柔，轻声。</div>
       </div>
 
       <details class="advanced">
-        <summary>高级：API 地址（一般不用改）</summary>
+        <summary>高级：API 地址 / 情绪跟随强度（一般不用改）</summary>
+        <div class="field">
+          <div class="field-label"><b>情绪跟随强度 guidance_scale</b><span>默认 2</span></div>
+          <input id="breezeGuidance" type="number" min="1" max="10" step="0.5" placeholder="2">
+          <div class="field-hint">1–3 适合有情绪的台词；1–2 适合连续叙述。太高会僵硬。</div>
+        </div>
         <div class="field">
           <div class="field-label"><b>API Base URL</b><span>默认官方地址</span></div>
           <input id="breezeBase" placeholder="https://api.breeze.blue/v1">
@@ -222,6 +227,7 @@
   let state = {
     enabled: false, provider: 'deepseek', voice_id: 'stella',
     breeze_voice_id: '', breeze_model: 'breeze-tts-2', breeze_base: 'https://api.breeze.blue/v1',
+    breeze_guidance: 2,
     breeze_instructions: '', breeze_key_source: '', breeze_key_file: '',
     configured: false, deepseek_configured: false, breeze_configured: false,
     diaryToday: 0,
@@ -248,6 +254,7 @@
     $('breezeModel').value = model;
     $('breezeNotes').value = state.breeze_instructions || '';
     $('breezeBase').value = state.breeze_base || state.breeze_base_default || 'https://api.breeze.blue/v1';
+    $('breezeGuidance').value = state.breeze_guidance || 2;
 
     const isBreeze = (state.provider || 'deepseek') === 'breeze';
     $('rowBreeze').style.display = isBreeze ? 'block' : 'none';
@@ -343,6 +350,7 @@
       breeze_voice_id: $('breezeVoice').value.trim(),
       breeze_model: $('breezeModel').value || 'breeze-tts-2',
       breeze_base: $('breezeBase').value.trim(),
+      breeze_guidance: Number($('breezeGuidance').value) || 2,
       breeze_instructions: $('breezeNotes').value.trim(),
     };
     try {
@@ -403,7 +411,7 @@
   document.querySelectorAll('input[name=provider]').forEach((r) => {
     r.onchange = () => { state.provider = r.value; apply(); save(); };
   });
-  ['breezeVoice', 'breezeModel', 'breezeNotes', 'breezeBase'].forEach((id) => {
+  ['breezeVoice', 'breezeModel', 'breezeNotes', 'breezeBase', 'breezeGuidance'].forEach((id) => {
     $(id).onchange = save;
     $(id).onblur = save;
   });
