@@ -1,9 +1,9 @@
-# 核星记忆 / Hexing Memory · 开源版（v0.4.7）
+# 核星记忆 / Hexing Memory · 开源版（v0.5.1）
 
 给个人用户用的 AI 长期记忆：**实时跨会话 + 自动 LLM 提炼建链 + 完整向量库**。
 当前以 DSH（DeepSeek Harness）插件形式交付；核心引擎是纯 JS，可接其他平台。
 
-**版本：v0.4.7**（旧链修复 + 提炼规范常驻 + 音乐陪听 + 鱼的声音）。
+**版本：v0.5.1**（任务模式 + 简牍 + 本地体检 + 链网整理 + Breeze TTS 接入说明）。
 
 ## 星核卖点
 
@@ -139,6 +139,25 @@ toolbox action=close group=memory-admin
 加进 profile 后，DSH 左侧 **插件 → 内置插件配置 → 工具结果裁剪** 里有一个开关；切换写 `~/.dsh/tool-result-trim.json`，下一轮生效，不用重启。  
 同一张卡片里还会检查简牍版本：发现新版本会先问，同意后下载完整更新包，备份到 `~/.dsh/jiandu-backups/`，失败自动回滚；更新后重启 DSH 生效。  
 单独测试：`node extras/dsh-tool-result-trim/test.js`。
+
+## 鱼的声音（可选 TTS）
+
+总览页右上角进入「鱼的声音」，可以试听或读当天的心路历程。默认走 DeepSeek TTS；要用 Breeze，在页面里选 Breeze 并填四项：
+
+| 字段 | 怎么填 |
+|:--|:--|
+| Voice ID | Breeze 工作台 → 选一个音色 → 复制 ID。`voc_` 或 `brz_` 开头；**不是网页地址** |
+| 模型 model_id | 中文/英文选 `breeze-tts-2`；其他语言选 `breeze-tts-2-multilingual`；**不是 API 地址** |
+| 表演指令 instructions | 可选，用正文同语言描述语气，例如 `温柔，活泼` |
+| API 地址 | 固定 `https://api.breeze.blue/v1`，一般不用改；只有走代理时才改 |
+
+Key 不填在页面里。放到数据目录的 `breeze-key.txt`：
+
+```text
+%APPDATA%\dsh-memory\breeze-key.txt
+```
+
+或启动 DSH 时设置环境变量 `BREEZE_API_KEY`。如果自定义了 `MEMORY_ROOT`，key 文件放在那个目录下。改完重启 DSH，页面会显示 Key 是否读取成功。Breeze 免费积分每天要在网页手动领；没 key 或调用失败时，页面会明确提示并回落到 DeepSeek。
 
 ## 它能做什么
 

@@ -40,7 +40,7 @@ let breezeStatus = 200;
 function stubFetch() {
   global.fetch = async (url, opt) => {
     calls.push({ url: String(url), opt });
-    if (String(url).includes('breeze.blue')) {
+    if (String(url).includes('breeze.blue') || String(url).includes('proxy.example')) {
       if (breezeStatus !== 200) {
         return { ok: false, status: breezeStatus, text: async () => 'stub-error' };
       }
@@ -105,6 +105,31 @@ function writeKeys({ deepseek, breeze }) {
       assert.equal(b.model_id, 'breeze-tts-2');
     }
     assert.ok(out.buf.length > 0);
+  });
+
+  await ok('Breeze 模型/API 地址纠错：URL 不会被当成模型', async () => {
+    writeState(root, {
+      breeze_model: 'https://api.breeze.blue/v1',
+      breeze_base: 'https://api.breeze.blue/v1/',
+    });
+    const st = readState(root);
+    assert.equal(st.breeze_model, 'breeze-tts-2');
+    assert.equal(st.breeze_base, 'https://api.breeze.blue/v1');
+  });
+
+  await ok('Breeze 自定义 API 地址与多语言模型', async () => {
+    writeKeys({ breeze: 'brz_test' });
+    calls.length = 0;
+    const st = writeState(root, {
+      enabled: true, provider: 'breeze',
+      breeze_voice_id: 'brz_x', breeze_model: 'breeze-tts-2-multilingual',
+      breeze_base: 'https://proxy.example/v1/',
+    });
+    const out = await ttsAudio('你好。', st, root);
+    assert.equal(out.provider, 'breeze');
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].url.startsWith('https://proxy.example/v1/text-to-speech/brz_x'), calls[0].url);
+    assert.equal(JSON.parse(calls[0].opt.body).model_id, 'breeze-tts-2-multilingual');
   });
 
   await ok('Breeze 429 且无 DeepSeek key → 直接报错，不假装成功', async () => {
@@ -187,6 +212,9 @@ function writeKeys({ deepseek, breeze }) {
     assert.equal(j.deepseek_configured, true);
     assert.equal(j.breeze_configured, true);
     assert.equal(j.configured, true);
+    assert.equal(j.breeze_base, 'https://api.breeze.blue/v1');
+    assert.equal(j.breeze_key_source, 'file');
+    assert.ok(j.breeze_key_file.endsWith('breeze-key.txt'), j.breeze_key_file);
   });
 
   await ok('preview 回落时响应头带 X-Voice-Fallback=1', async () => {

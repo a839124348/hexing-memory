@@ -70,6 +70,25 @@
     color:#f2d06b;border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.7;margin:14px 0;
   }
   .notice[hidden]{display:none}
+  .field{margin-top:14px}
+  .field-label{display:flex;align-items:baseline;gap:8px;font-size:12px;color:#cfd8e6;margin-bottom:6px}
+  .field-label b{font-weight:700;color:#e8eef8}
+  .field-label span{color:var(--dim);font-size:11px;font-weight:400}
+  .field input,.field select{
+    width:100%;border:1px solid var(--line);border-radius:10px;background:#0d131c;color:var(--text);
+    padding:10px 12px;font:inherit;font-size:13px;
+  }
+  .field select{cursor:pointer}
+  .field-hint{font-size:11px;color:var(--dim);line-height:1.7;margin-top:5px}
+  .field-hint code{color:#cfe0ff;font-family:ui-monospace,monospace;font-size:11px;word-break:break-all}
+  .advanced{margin-top:14px;border-top:1px dashed var(--line);padding-top:10px}
+  .advanced summary{cursor:pointer;color:var(--muted);font-size:12px}
+  .key-state{
+    margin-top:14px;padding:10px 12px;border-radius:10px;color:var(--muted);font-size:12px;line-height:1.7;
+    background:rgba(255,255,255,.03);border:1px solid var(--line);word-break:break-all;
+  }
+  .key-state.ok{color:var(--mint);border-color:rgba(99,232,214,.25);background:rgba(99,232,214,.06)}
+  .key-state.bad{color:#f2d06b;border-color:rgba(242,208,107,.25);background:rgba(242,208,107,.06)}
   .foot{max-width:860px;margin:18px auto 0;padding:0 24px 28px;color:var(--dim);font-size:12px;line-height:1.7}
   @media (max-width:560px){
     .card{padding:22px 18px} h1{font-size:25px}
@@ -112,12 +131,39 @@
 
     <div class="row" id="rowBreeze" style="display:block">
       <div class="label">Breeze 设置</div>
-      <div class="hint">voice_id 在 Breeze 工作台里选一个音色后复制（<code>voc_</code> 开头）；key 放数据目录的 <code>breeze-key.txt</code>，或设 <code>BREEZE_API_KEY</code></div>
-      <div class="actions" style="flex-direction:column;align-items:stretch;gap:8px;margin-top:8px">
-        <input id="breezeVoice" placeholder="voc_xxxxxxxx" style="width:100%;border:1px solid var(--line);border-radius:10px;background:#0d131c;color:var(--text);padding:10px 12px;font:inherit;font-size:13px">
-        <input id="breezeModel" placeholder="breeze-tts-2" style="width:100%;border:1px solid var(--line);border-radius:10px;background:#0d131c;color:var(--text);padding:10px 12px;font:inherit;font-size:13px">
-        <input id="breezeNotes" placeholder="表演指令（可选，例如：轻声、疲惫一点）" style="width:100%;border:1px solid var(--line);border-radius:10px;background:#0d131c;color:var(--text);padding:10px 12px;font:inherit;font-size:13px">
+      <div class="hint">按下面四项填。第二项是模型名，不是 API 地址。</div>
+
+      <div class="field">
+        <div class="field-label"><b>Voice ID</b><span>必填</span></div>
+        <input id="breezeVoice" placeholder="voc_... 或 brz_...">
+        <div class="field-hint">Breeze 工作台 → 选一个音色 → 复制 ID。不是网页地址。</div>
       </div>
+
+      <div class="field">
+        <div class="field-label"><b>模型 model_id</b><span>一般不用改</span></div>
+        <select id="breezeModel">
+          <option value="breeze-tts-2">breeze-tts-2 · 中文 / 英文</option>
+          <option value="breeze-tts-2-multilingual">breeze-tts-2-multilingual · 多语言</option>
+        </select>
+        <div class="field-hint">这里填模型名，不是 API 地址。中文用第一个。</div>
+      </div>
+
+      <div class="field">
+        <div class="field-label"><b>表演指令 instructions</b><span>可选</span></div>
+        <input id="breezeNotes" placeholder="温柔，活泼">
+        <div class="field-hint">描述语气、情绪、语速；用正文同语言。例如：温柔，活泼，轻声。</div>
+      </div>
+
+      <details class="advanced">
+        <summary>高级：API 地址（一般不用改）</summary>
+        <div class="field">
+          <div class="field-label"><b>API Base URL</b><span>默认官方地址</span></div>
+          <input id="breezeBase" placeholder="https://api.breeze.blue/v1">
+          <div class="field-hint">官方地址：<code>https://api.breeze.blue/v1</code>。只有走代理时才改；不要填到模型里。</div>
+        </div>
+      </details>
+
+      <div class="key-state" id="breezeKeyState">Key：读取中…</div>
     </div>
 
     <div class="row" id="rowVoice">
@@ -158,7 +204,8 @@
   const $ = (id) => document.getElementById(id);
   let state = {
     enabled: false, provider: 'deepseek', voice_id: 'stella',
-    breeze_voice_id: '', breeze_model: 'breeze-tts-2', breeze_instructions: '',
+    breeze_voice_id: '', breeze_model: 'breeze-tts-2', breeze_base: 'https://api.breeze.blue/v1',
+    breeze_instructions: '', breeze_key_source: '', breeze_key_file: '',
     configured: false, deepseek_configured: false, breeze_configured: false,
     diaryToday: 0,
   };
@@ -179,23 +226,36 @@
       r.checked = r.value === (state.voice_id || 'stella');
     });
     $('breezeVoice').value = state.breeze_voice_id || '';
-    $('breezeModel').value = state.breeze_model || 'breeze-tts-2';
+    const model = ['breeze-tts-2', 'breeze-tts-2-multilingual'].includes(state.breeze_model)
+      ? state.breeze_model : 'breeze-tts-2';
+    $('breezeModel').value = model;
     $('breezeNotes').value = state.breeze_instructions || '';
+    $('breezeBase').value = state.breeze_base || state.breeze_base_default || 'https://api.breeze.blue/v1';
 
     const isBreeze = (state.provider || 'deepseek') === 'breeze';
     $('rowBreeze').style.display = isBreeze ? 'block' : 'none';
     $('rowVoice').style.display = isBreeze ? 'none' : 'flex';
+
+    const keyState = $('breezeKeyState');
+    if (state.breeze_configured) {
+      keyState.className = 'key-state ok';
+      keyState.textContent = 'Key：已读取（' + (state.breeze_key_source === 'env' ? '环境变量 BREEZE_API_KEY' : 'breeze-key.txt') + '）';
+    } else {
+      keyState.className = 'key-state bad';
+      keyState.textContent = 'Key：未读取。把 key 放进 ' + (state.breeze_key_file || '数据目录的 breeze-key.txt')
+        + '，或设置 BREEZE_API_KEY，然后重启 DSH。';
+    }
 
     const notice = $('notice');
     let msg = '';
     if (!state.enabled) {
       msg = '';   // 没开就不提示配置，免得像报错
     } else if (isBreeze && !state.breeze_configured && !state.deepseek_configured) {
-      msg = 'Breeze 还没配 key：把 key 放到数据目录的 breeze-key.txt（或设 BREEZE_API_KEY），再重启 DSH。';
+      msg = 'Breeze 还没配 key：把 key 放到 ' + (state.breeze_key_file || '数据目录的 breeze-key.txt') + '（或设 BREEZE_API_KEY），再重启 DSH。';
     } else if (isBreeze && !state.breeze_configured) {
       msg = 'Breeze 没配 key，现在会全部回落到 DeepSeek。要用 Breeze 就把 key 放到 breeze-key.txt，再重启 DSH。';
     } else if (isBreeze && !state.breeze_voice_id) {
-      msg = 'Breeze 的 voice_id 还没填：去工作台选一个音色，把 voc_ 开头的 id 粘到上面。没填之前会回落到 DeepSeek。';
+      msg = 'Breeze 的 Voice ID 还没填：去工作台选一个音色，把 voc_ 或 brz_ 开头的 id 粘到上面。没填之前会回落到 DeepSeek。';
     } else if (!isBreeze && !state.deepseek_configured) {
       msg = '还没配置 DEEPSEEK_API_KEY。在启动 DSH 的环境里设一次，或把 key 放到本机数据目录的 voice-key.txt，然后重启 DSH。';
     }
@@ -226,7 +286,8 @@
       provider: (pickedProvider && pickedProvider.value) || state.provider || 'deepseek',
       voice_id: (picked && picked.value) || state.voice_id,
       breeze_voice_id: $('breezeVoice').value.trim(),
-      breeze_model: $('breezeModel').value.trim() || 'breeze-tts-2',
+      breeze_model: $('breezeModel').value || 'breeze-tts-2',
+      breeze_base: $('breezeBase').value.trim(),
       breeze_instructions: $('breezeNotes').value.trim(),
     };
     try {
@@ -287,7 +348,7 @@
   document.querySelectorAll('input[name=provider]').forEach((r) => {
     r.onchange = () => { state.provider = r.value; apply(); save(); };
   });
-  ['breezeVoice', 'breezeModel', 'breezeNotes'].forEach((id) => {
+  ['breezeVoice', 'breezeModel', 'breezeNotes', 'breezeBase'].forEach((id) => {
     $(id).onchange = save;
     $(id).onblur = save;
   });

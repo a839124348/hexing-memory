@@ -5,6 +5,16 @@
 
 > 用户向的星核卖点见 [docs/星核卖点.md](docs/星核卖点.md)；本文件保留技术明细。
 
+## [0.5.1] - 2026-12-01
+
+### Changed
+
+- **鱼的声音 / Breeze TTS 接入说明**：Voice ID、模型、表演指令、API 地址分开标注；模型改成下拉框，URL 误填进模型会被纠正。
+- Breeze Key 状态显示来源和 `breeze-key.txt` 路径；支持 `BREEZE_API_KEY` 环境变量。
+- 支持自定义 Breeze API Base URL（高级项，默认官方地址）。
+- 模型只接受 `breeze-tts-2` / `breeze-tts-2-multilingual`；422 错误提示更具体。
+- 新增 Breeze 自定义地址、多语言模型和 URL 误填纠正的单元测试。
+
 ## [0.5.0] - 2026-12-01
 
 ### Added

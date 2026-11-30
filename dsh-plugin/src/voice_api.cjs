@@ -57,6 +57,32 @@ function breezeKey(root) {
   return readKeyFile(root, 'breeze-key.txt')
 }
 
+function breezeKeyInfo(root) {
+  if (String(process.env.BREEZE_API_KEY || process.env.BREEZE_KEY || '').trim()) {
+    return { source: 'env', file: '' }
+  }
+  const file = path.join(root, 'breeze-key.txt')
+  return { source: breezeKey(root) ? 'file' : '', file }
+}
+
+/** 只接受 http(s) 地址；空/写错时回到官方地址，避免把网页地址塞进模型字段。 */
+function normalizeBreezeBase(value) {
+  const raw = String(value || '').trim().replace(/\/+$/, '')
+  if (!raw) return BREEZE_API
+  try {
+    const u = new URL(raw)
+    if (u.protocol === 'http:' || u.protocol === 'https:') return raw
+  } catch (e) { /* ignore */ }
+  return BREEZE_API
+}
+
+/** Breeze 目前只有两个 TTS 2 模型；模型字段不接收 URL。 */
+function normalizeBreezeModel(value) {
+  const model = String(value || '').trim()
+  if (!model) return BREEZE_DEFAULT_MODEL
+  return /^breeze-tts-2(-multilingual)?$/.test(model) ? model : BREEZE_DEFAULT_MODEL
+}
+
 function normalizeProvider(p) {
   return p === 'breeze' ? 'breeze' : 'deepseek'
 }
@@ -70,8 +96,8 @@ function readState(root) {
     provider: normalizeProvider(v.provider),
     voice_id: DEEPSEEK_VOICES.includes(v.voice_id) ? v.voice_id : 'stella',
     breeze_voice_id: typeof v.breeze_voice_id === 'string' ? v.breeze_voice_id.trim().slice(0, 80) : '',
-    breeze_model: (typeof v.breeze_model === 'string' && v.breeze_model.trim())
-      ? v.breeze_model.trim().slice(0, 60) : BREEZE_DEFAULT_MODEL,
+    breeze_model: normalizeBreezeModel(v.breeze_model),
+    breeze_base: normalizeBreezeBase(v.breeze_base),
     breeze_instructions: typeof v.breeze_instructions === 'string' ? v.breeze_instructions.trim().slice(0, 300) : '',
   }
 }
@@ -83,7 +109,10 @@ function writeState(root, patch) {
   if (patch && DEEPSEEK_VOICES.includes(patch.voice_id)) cur.voice_id = patch.voice_id
   if (patch && typeof patch.breeze_voice_id === 'string') cur.breeze_voice_id = patch.breeze_voice_id.trim().slice(0, 80)
   if (patch && typeof patch.breeze_model === 'string') {
-    cur.breeze_model = patch.breeze_model.trim().slice(0, 60) || BREEZE_DEFAULT_MODEL
+    cur.breeze_model = normalizeBreezeModel(patch.breeze_model)
+  }
+  if (patch && typeof patch.breeze_base === 'string') {
+    cur.breeze_base = normalizeBreezeBase(patch.breeze_base)
   }
   if (patch && typeof patch.breeze_instructions === 'string') {
     cur.breeze_instructions = patch.breeze_instructions.trim().slice(0, 300)
@@ -170,7 +199,9 @@ function breezeError(status, body) {
   const tail = body ? '：' + String(body).slice(0, 200) : ''
   if (status === 401 || status === 403) return new Error('Breeze key 无效或没权限（' + status + '）' + tail)
   if (status === 429) return new Error('Breeze 返回 429：免费积分用完了或并发超限——积分要每天在网页手动领' + tail)
-  if (status === 422) return new Error('Breeze 拒绝了这次请求（422）' + tail)
+  if (status === 422) {
+    return new Error('Breeze 拒绝了这次请求（422）：检查 voice_id 是否复制完整、模型是否 breeze-tts-2 / breeze-tts-2-multilingual；模型字段不是 API 地址' + tail)
+  }
   return new Error('Breeze HTTP ' + status + tail)
 }
 
@@ -178,21 +209,23 @@ async function ttsBreeze(text, st, root) {
   const key = breezeKey(root)
   if (!key) throw new Error('没读到 BREEZE_API_KEY')
   const voiceId = String(st.breeze_voice_id || '').trim()
-  if (!voiceId) throw new Error('还没填 Breeze 的 voice_id（去 Breeze 工作台选一个音色，复制 voc_ 开头的 id）')
+  if (!voiceId) throw new Error('还没填 Breeze 的 voice_id（去 Breeze 工作台选一个音色，复制 voc_ 或 brz_ 开头的 id）')
+  const model = normalizeBreezeModel(st.breeze_model)
+  const base = normalizeBreezeBase(st.breeze_base)
 
   const chunks = chunkText(String(text || ''), BREEZE_CHUNK)
   if (!chunks.length) throw new Error('要念的文本为空')
 
   const bufs = []
   for (const chunk of chunks) {
-    const url = BREEZE_API + '/text-to-speech/' + encodeURIComponent(voiceId)
+    const url = base + '/text-to-speech/' + encodeURIComponent(voiceId)
       + '?output_format=' + (chunks.length > 1 ? 'mp3_24000_128' : 'mp3')
     const r = await fetch(url, {
       method: 'POST',
       headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         text: chunk,
-        ...(st.breeze_model ? { model_id: st.breeze_model } : {}),
+        ...(model ? { model_id: model } : {}),
         ...(st.breeze_instructions ? { instructions: st.breeze_instructions } : {}),
       }),
     })
@@ -290,12 +323,16 @@ async function handle(req, res, url, app, rootArg) {
   if (url.pathname === '/api/voice') {
     const st = readState(root)
     if (req.method === 'GET') {
+      const keyInfo = breezeKeyInfo(root)
       sendJson(res, 200, {
         ok: true,
         ...st,
         configured: readyOf(st, root),
         deepseek_configured: !!deepseekKey(root),
         breeze_configured: !!breezeKey(root),
+        breeze_key_source: keyInfo.source,
+        breeze_key_file: keyInfo.file || path.join(root, 'breeze-key.txt'),
+        breeze_base_default: BREEZE_API,
         breeze_chunk: BREEZE_CHUNK,
         diaryToday: heartEntries(app).length,
       })
@@ -304,12 +341,16 @@ async function handle(req, res, url, app, rootArg) {
     if (req.method === 'POST') {
       const body = await readBody(req)
       const st2 = writeState(root, body)
+      const keyInfo = breezeKeyInfo(root)
       sendJson(res, 200, {
         ok: true,
         ...st2,
         configured: readyOf(st2, root),
         deepseek_configured: !!deepseekKey(root),
         breeze_configured: !!breezeKey(root),
+        breeze_key_source: keyInfo.source,
+        breeze_key_file: keyInfo.file || path.join(root, 'breeze-key.txt'),
+        breeze_base_default: BREEZE_API,
       })
       return
     }
@@ -372,5 +413,5 @@ async function handle(req, res, url, app, rootArg) {
 module.exports = {
   handle,
   // 单测用；生产路径只走 handle
-  _test: { readState, writeState, ttsAudio, chunkText, statePath, readyOf, deepseekKey, breezeKey },
+  _test: { readState, writeState, ttsAudio, chunkText, statePath, readyOf, deepseekKey, breezeKey, normalizeBreezeBase, normalizeBreezeModel },
 }
