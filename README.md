@@ -1,9 +1,9 @@
-# 核星记忆 / Hexing Memory · 开源版（v0.6.1）
+# 核星记忆 / Hexing Memory · 开源版（v0.6.2）
 
 给个人用户用的 AI 长期记忆：**实时跨会话 + 自动 LLM 提炼建链 + 完整向量库**。
 当前以 DSH（DeepSeek Harness）插件形式交付；核心引擎是纯 JS，可接其他平台。
 
-**版本：v0.6.1**（任务模式 + 简牍 + 本地体检 + 链网整理 + Breeze TTS + 会话语音 + 逐轮情绪 + 后端标记 + 日记情绪 + 重播/尾部补齐）。
+**版本：v0.6.2**（任务模式 + 简牍 + 本地体检 + 链网整理 + Breeze TTS + 会话语音 + 逐轮情绪 + 后端标记 + 日记情绪 + 重播/尾部补齐 + Breeze 邀请入口）。
 
 ## 星核卖点
 
@@ -143,6 +143,8 @@ toolbox action=close group=memory-admin
 ## 鱼的声音（可选 TTS）
 
 总览页右上角进入「鱼的声音」，可以试听或读当天的心路历程。默认走 DeepSeek TTS；要用 Breeze，在页面里选 Breeze 并填四项：
+
+Breeze 官网 / 注册（邀请链接）：https://breezeblue.ai/zh?code=V23JQ3
 
 | 字段 | 怎么填 |
 |:--|:--|

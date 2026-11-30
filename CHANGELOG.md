@@ -5,6 +5,13 @@
 
 > 用户向的星核卖点见 [docs/星核卖点.md](docs/星核卖点.md)；本文件保留技术明细。
 
+## [0.6.2] - 2026-12-01
+
+### Changed
+
+- 鱼的声音 Breeze 设置中加入官网/注册邀请链接：`https://breezeblue.ai/zh?code=V23JQ3`。
+- API Base URL 仍固定 `https://api.breeze.blue/v1`；邀请链接只是注册入口，不能当 API 地址用。
+
 ## [0.6.1] - 2026-12-01
 
 ### Fixed
