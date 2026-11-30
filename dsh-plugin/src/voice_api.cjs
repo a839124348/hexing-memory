@@ -326,13 +326,14 @@ function breezeError(status, body) {
   return new Error('Breeze HTTP ' + status + tail)
 }
 
-async function ttsBreeze(text, st, root) {
+async function ttsBreeze(text, st, root, override = {}) {
   const key = breezeKey(root)
   if (!key) throw new Error('没读到 BREEZE_API_KEY')
   const voiceId = String(st.breeze_voice_id || '').trim()
   if (!voiceId) throw new Error('还没填 Breeze 的 voice_id（去 Breeze 工作台选一个音色，复制 voc_ 或 brz_ 开头的 id）')
   const model = normalizeBreezeModel(st.breeze_model)
   const base = normalizeBreezeBase(st.breeze_base)
+  const instructions = String((override && override.instructions) || st.breeze_instructions || '').trim()
 
   const chunks = chunkText(String(text || ''), BREEZE_CHUNK)
   if (!chunks.length) throw new Error('要念的文本为空')
@@ -347,7 +348,10 @@ async function ttsBreeze(text, st, root) {
       body: JSON.stringify({
         text: chunk,
         ...(model ? { model_id: model } : {}),
-        ...(st.breeze_instructions ? { instructions: st.breeze_instructions } : {}),
+        ...(instructions ? {
+          instructions,
+          voice_settings: { guidance_scale: 4.0 },
+        } : {}),
       }),
     })
     if (!r.ok) {
@@ -367,11 +371,11 @@ async function ttsBreeze(text, st, root) {
  * 统一入口：按当前 provider 合成。
  * Breeze 失败且本机有 DeepSeek key 时自动回落，并把原因带回去（UI 会提示，不静默）。
  */
-async function ttsAudio(text, st, root) {
+async function ttsAudio(text, st, root, override = {}) {
   const provider = normalizeProvider(st && st.provider)
   if (provider === 'breeze') {
     try {
-      const r = await ttsBreeze(text, st, root)
+      const r = await ttsBreeze(text, st, root, override)
       return { ...r, provider: 'breeze', fallback: false, note: '' }
     } catch (e) {
       const reason = (e && e.message) ? e.message : String(e)

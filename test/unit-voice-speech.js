@@ -3,7 +3,7 @@
  * 跑法：node test/unit-voice-speech.js
  */
 const assert = require('assert');
-const { extractSpeech } = require('../src/voice-speech.js');
+const { extractSpeech, extractVoice } = require('../src/voice-speech.js');
 
 let pass = 0;
 let fail = 0;
@@ -39,6 +39,19 @@ ok('代码块不读', () => {
 
 ok('英文引号台词', () => {
   assert.equal(extractSpeech('She smiles. "I missed you."'), 'I missed you.');
+});
+
+ok('隐藏语气提示：提取为 instructions，且不进台词', () => {
+  const text = '（她刚睡醒，声音有点哑）\n“在呢……这么早？”\n<!-- voice: 刚睡醒，声音沙哑，语速慢，带困意 -->';
+  const out = extractVoice(text);
+  assert.equal(out.speech, '在呢……这么早？');
+  assert.equal(out.instruction, '刚睡醒，声音沙哑，语速慢，带困意');
+});
+
+ok('没有语气提示时 instruction 为空', () => {
+  const out = extractVoice('“好。”');
+  assert.equal(out.speech, '好。');
+  assert.equal(out.instruction, '');
 });
 
 ok('最多 2000 字', () => {

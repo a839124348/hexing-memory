@@ -31,7 +31,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const APP_NAME = '核星记忆'
 const APP_NAME_EN = 'Hexing Memory'
 // 版本号单一来源：dsh-plugin/package.json；读不到再退回常量
-let APP_VERSION = '0.5.3'
+let APP_VERSION = '0.5.4'
 try {
   const pkg = require(path.join(__dirname, '..', 'package.json'))
   if (pkg && pkg.version) APP_VERSION = String(pkg.version)
@@ -53,10 +53,13 @@ const CORE_DIR = process.env.MEMORY_CORE || path.join(__dirname, '..', '..', 'sr
 
 // 注入标记：用来判断上下文里是否已有常识层
 const COMMON_MARK = '<!-- memory-system:common -->'
-const VOICE_MARK = '<!-- voice-mode:header -->'
+const VOICE_MARK = '<!-- voice-mode:header:v2 -->'
 const VOICE_INSTRUCTION = VOICE_MARK + `
 本会话开启了语音朗读。语音只朗读角色真正说出口的台词，所以请把台词统一放进中文引号“...”里；
-旁白、动作、场景、括号说明、工具结果、系统内容都不要放进引号。没有引号的内容不会被朗读。`
+旁白、动作、场景、括号说明、工具结果、系统内容都不要放进引号。没有引号的内容不会被朗读。
+每轮回复最后另起一行写一条隐藏语气提示：
+<!-- voice: 这轮台词的语气/情绪/语速，例如：刚睡醒，声音沙哑，语速慢，带困意 -->
+这条提示不会朗读，也不要放进引号；没有特别情绪时写“自然”。`
 
 // 群聊策略（2026-11-24 定）：
 // - 群聊是水文，内容不进主记忆；压缩可全丢。
@@ -3471,10 +3474,11 @@ export function apply(ctx: Context) {
       const st = voice._test.readState(DATA_ROOT)
       if (!st || !st.enabled) return
       if (!voice._test.sessionVoiceEnabled(DATA_ROOT, cid)) return
-      const speech = speechCore.extractSpeech(text)
-      if (!speech) return
-      const out = await voice._test.ttsAudio(speech, st, DATA_ROOT)
-      voice._test.writeVoiceOut(DATA_ROOT, cid, streamKey || ('voice-' + Date.now().toString(36)), out.buf, out.mime, speech, out.provider)
+      const parsed = speechCore.extractVoice(text)
+      if (!parsed.speech) return
+      const out = await voice._test.ttsAudio(parsed.speech, st, DATA_ROOT,
+        parsed.instruction ? { instructions: parsed.instruction } : {})
+      voice._test.writeVoiceOut(DATA_ROOT, cid, streamKey || ('voice-' + Date.now().toString(36)), out.buf, out.mime, parsed.speech, out.provider)
     } catch (e: any) {
       console.warn('[memory-system] 会话语音合成失败：' + (e && e.message ? e.message : e))
     }
@@ -3491,7 +3495,10 @@ export function apply(ctx: Context) {
       // **只剥系统注入，不剥代码**：AI 回复正文里的代码也是对话的一部分
       // （用户 2026-11-07 定："如果代码直接回复在输出里，正常记录就行"）。
       // 工具调用里的代码本来就不会进这里——适配层只取 text 块，tool_use 参数不取。
-      const cleaned = pure.stripNoise(text)
+      const rawCleaned = pure.stripNoise(text)
+      const speechCore = require(path.join(CORE_DIR, 'voice-speech.js'))
+      const split = speechCore.splitVoiceCue(rawCleaned)
+      const cleaned = split.text
       if (cleaned.length < 2) return
       const isWake = wakeActive(cid)
 
@@ -3519,7 +3526,7 @@ export function apply(ctx: Context) {
       }
       if (isWake) wakeCore.noteWakeReply(DATA_ROOT, cleaned)
       maybeRefine()
-      setImmediate(() => { maybeSpeak(cleaned, cid, streamKey).catch(() => {}) })
+      setImmediate(() => { maybeSpeak(rawCleaned, cid, streamKey).catch(() => {}) })
     } catch (e) {
       console.error('[memory-system] 记录 AI 回复失败：', e)
     }

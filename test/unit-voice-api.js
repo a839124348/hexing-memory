@@ -152,6 +152,21 @@ function writeKeys({ deepseek, breeze }) {
     breezeStatus = 200;
   });
 
+  await ok('Breeze 台词语气覆盖全局 instructions', async () => {
+    writeKeys({ breeze: 'brz_test' });
+    calls.length = 0;
+    const st = writeState(root, {
+      enabled: true, provider: 'breeze',
+      breeze_voice_id: 'voc_x', breeze_model: 'breeze-tts-2',
+      breeze_instructions: '温柔',
+    });
+    const out = await ttsAudio('你好。', st, root, { instructions: '刚睡醒，声音沙哑，语速慢' });
+    assert.equal(out.provider, 'breeze');
+    const b = JSON.parse(calls[0].opt.body);
+    assert.equal(b.instructions, '刚睡醒，声音沙哑，语速慢');
+    assert.equal(b.voice_settings.guidance_scale, 4);
+  });
+
   await ok('Breeze 没填 voice_id → 回落', async () => {
     writeKeys({ breeze: 'brz_test', deepseek: 'sk_test' });
     writeState(root, { provider: 'breeze', breeze_voice_id: '' });

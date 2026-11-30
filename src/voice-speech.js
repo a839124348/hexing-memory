@@ -63,4 +63,24 @@ function extractSpeech(text) {
   return lines.join('\n').slice(0, 2000)
 }
 
-module.exports = { extractSpeech, cleanSpeech, stripCode }
+function splitVoiceCue(text) {
+  const src = String(text || '')
+  const matches = [...src.matchAll(/<!--\s*voice\s*:\s*([\s\S]*?)-->/gi)]
+  const instruction = matches.length ? cleanSpeech(matches[matches.length - 1][1]) : ''
+  const cleaned = src.replace(/<!--\s*voice\s*:[\s\S]*?-->/gi, '').trim()
+  return { text: cleaned, instruction }
+}
+
+/**
+ * @param {string} text AI 最终回复
+ * @returns {{speech:string, instruction:string}} 台词 + 这轮语气提示
+ */
+function extractVoice(text) {
+  const split = splitVoiceCue(text)
+  return {
+    speech: extractSpeech(split.text),
+    instruction: split.instruction,
+  }
+}
+
+module.exports = { extractSpeech, extractVoice, splitVoiceCue, cleanSpeech, stripCode }
