@@ -203,6 +203,58 @@ function audioFile(root, sid, id) {
   return last
 }
 
+/** 保留一条音频：复制到 voice-out/_kept/，定期清理不会碰它。 */
+function keepVoiceOut(root, sid, id) {
+  const audio = audioFile(root, sid, id)
+  if (!audio) throw new Error('找不到这条语音，可能已经被清理')
+  const dir = path.join(root, 'voice-out', '_kept')
+  fs.mkdirSync(dir, { recursive: true })
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const base = path.basename(audio.file)
+  const dest = path.join(dir, stamp + '-' + base)
+  fs.copyFileSync(audio.file, dest)
+  const meta = path.join(dir, stamp + '-' + base + '.json')
+  fs.writeFileSync(meta, JSON.stringify({ ...audio, keptAt: new Date().toISOString(), path: dest }, null, 2), 'utf8')
+  return { path: dest, meta, file: base }
+}
+
+/** 定期清理：每个会话保留最近 keepPerSession 个，超过 maxAgeDays 天的也删；_kept 不碰。 */
+function cleanupVoiceOut(root, options = {}) {
+  const keepPerSession = Math.max(1, Number(options.keepPerSession) || 20)
+  const maxAgeDays = Math.max(0, Number(options.maxAgeDays ?? 7))
+  const base = path.join(root, 'voice-out')
+  const result = { removed: 0, sessions: 0 }
+  if (!fs.existsSync(base)) return result
+  const cutoff = maxAgeDays > 0 ? Date.now() - maxAgeDays * 24 * 60 * 60 * 1000 : 0
+  for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    if (entry.name.startsWith('_')) continue // _kept
+    const dir = path.join(base, entry.name)
+    let files = []
+    try {
+      files = fs.readdirSync(dir)
+        .filter((x) => /\.(mp3|wav)$/i.test(x))
+        .map((x) => {
+          const full = path.join(dir, x)
+          return { x, full, t: fs.statSync(full).mtimeMs }
+        })
+        .sort((a, b) => b.t - a.t)
+    } catch (e) { continue }
+    result.sessions++
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i]
+      if (i >= keepPerSession || (cutoff > 0 && file.t < cutoff)) {
+        try { fs.rmSync(file.full, { force: true }); result.removed++ } catch (e) { /* ignore */ }
+      }
+    }
+    try {
+      const last = lastOut(root, entry.name)
+      if (last && !fs.existsSync(last.file)) fs.rmSync(path.join(dir, 'last.json'), { force: true })
+    } catch (e) { /* ignore */ }
+  }
+  return result
+}
+
 /** 只接受 http(s) 地址；空/写错时回到官方地址，避免把网页地址塞进模型字段。 */
 function normalizeBreezeBase(value) {
   const raw = String(value || '').trim().replace(/\/+$/, '')
@@ -604,6 +656,19 @@ async function handle(req, res, url, app, rootArg) {
     return
   }
 
+  if (url.pathname === '/api/voice/session/keep' && req.method === 'POST') {
+    try {
+      const body = await readBody(req)
+      const sid = String((body && body.session) || '').trim()
+      const id = String((body && body.id) || '').trim()
+      if (!sid || !id) throw new Error('缺少 session/id')
+      sendJson(res, 200, { ok: true, ...keepVoiceOut(root, sid, id) })
+    } catch (e) {
+      sendJson(res, 400, { ok: false, error: e && e.message ? e.message : String(e) })
+    }
+    return
+  }
+
   if (url.pathname === '/api/voice') {
     const st = readState(root)
     if (req.method === 'GET') {
@@ -618,6 +683,8 @@ async function handle(req, res, url, app, rootArg) {
         breeze_key_file: keyInfo.file || path.join(root, 'breeze-key.txt'),
         breeze_base_default: BREEZE_API,
         breeze_chunk: BREEZE_CHUNK,
+        voice_out_dir: path.join(root, 'voice-out'),
+        voice_keep_dir: path.join(root, 'voice-out', '_kept'),
         diaryToday: heartEntries(app).length,
       })
       return
@@ -716,6 +783,8 @@ async function handle(req, res, url, app, rootArg) {
 
 module.exports = {
   handle,
+  cleanupVoiceOut,
+  keepVoiceOut,
   // 单测用；生产路径只走 handle
-  _test: { readState, writeState, ttsAudio, chunkText, statePath, readyOf, deepseekKey, breezeKey, normalizeBreezeBase, normalizeBreezeModel, saveKeyFile, clearKeyFile, sessionKey, sessionVoiceMode, sessionVoiceEnabled, setSessionVoice, setSessionVoiceMode, sessionVoiceState, writeVoiceOut, lastOut, audioFile },
+  _test: { readState, writeState, ttsAudio, chunkText, statePath, readyOf, deepseekKey, breezeKey, normalizeBreezeBase, normalizeBreezeModel, saveKeyFile, clearKeyFile, sessionKey, sessionVoiceMode, sessionVoiceEnabled, setSessionVoice, setSessionVoiceMode, sessionVoiceState, writeVoiceOut, lastOut, audioFile, cleanupVoiceOut, keepVoiceOut },
 }

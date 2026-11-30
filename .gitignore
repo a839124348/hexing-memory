@@ -48,5 +48,14 @@ vector/onnx/*.onnx.data
 # 本地视频工作区（Remotion 源/生成物，体积大）
 video/
 
+# 密钥 / 语音运行时数据（绝不进仓库）
+breeze-key.txt
+voice-key.txt
+voice.json
+voice-sessions.json
+voice-out/
+**/breeze-key.txt
+**/voice-key.txt
+
 # 本地对话种子（含真实项目路径/聊天记录）
 dsh-plugin/src/seed-dialog.json

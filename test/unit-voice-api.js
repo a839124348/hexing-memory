@@ -25,7 +25,7 @@ process.env.USERPROFILE = fakeHome;
 process.env.HOME = fakeHome;
 
 const { _test } = require('../dsh-plugin/src/voice_api.cjs');
-const { readState, writeState, ttsAudio, chunkText, statePath, readyOf, sessionVoiceMode, sessionVoiceEnabled, setSessionVoice, setSessionVoiceMode, writeVoiceOut, lastOut } = _test;
+const { readState, writeState, ttsAudio, chunkText, statePath, readyOf, sessionVoiceMode, sessionVoiceEnabled, setSessionVoice, setSessionVoiceMode, writeVoiceOut, lastOut, keepVoiceOut, cleanupVoiceOut } = _test;
 
 let pass = 0;
 let fail = 0;
@@ -328,6 +328,17 @@ function writeKeys({ deepseek, breeze }) {
     assert.equal(j.ok, true);
     assert.equal(j.key_action, 'cleared');
     assert.equal(fs.existsSync(path.join(root, 'breeze-key.txt')), false);
+  });
+
+  await ok('语音清理保留 _kept，不删手动保留', async () => {
+    writeVoiceOut(root, 'session-clean', 'id-1', Buffer.from('A'), 'audio/wav', '“一”', 'breeze');
+    const kept = keepVoiceOut(root, 'session-clean', 'id-1');
+    assert.equal(fs.existsSync(kept.path), true);
+    writeVoiceOut(root, 'session-clean', 'id-2', Buffer.from('B'), 'audio/wav', '“二”', 'breeze');
+    cleanupVoiceOut(root, { keepPerSession: 1, maxAgeDays: 0 });
+    assert.equal(fs.existsSync(kept.path), true);
+    const dir = path.join(root, 'voice-out', '_kept');
+    assert.ok(fs.readdirSync(dir).some((x) => x.endsWith('.json')), '保留元数据应在');
   });
 
   await ok('preview 回落时响应头带 X-Voice-Fallback=1', async () => {

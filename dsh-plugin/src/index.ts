@@ -31,7 +31,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const APP_NAME = '核星记忆'
 const APP_NAME_EN = 'Hexing Memory'
 // 版本号单一来源：dsh-plugin/package.json；读不到再退回常量
-let APP_VERSION = '0.7.0'
+let APP_VERSION = '0.7.1'
 try {
   const pkg = require(path.join(__dirname, '..', 'package.json'))
   if (pkg && pkg.version) APP_VERSION = String(pkg.version)
@@ -4368,6 +4368,20 @@ export function apply(ctx: Context) {
 
   // ── 链网展示窗（跟 DSH 生命周期起停）──
   startViewer(ctx, app, embedService, backfill)
+
+  // ── 语音文件定期清理：每会话最多 20 条，超过 7 天的删；_kept 不动 ──
+  ctx.effect(() => {
+    const voice = require(path.join(__dirname, 'voice_api.cjs'))
+    const run = () => {
+      try { voice.cleanupVoiceOut(DATA_ROOT, { keepPerSession: 20, maxAgeDays: 7 }) } catch (e) { /* ignore */ }
+    }
+    const first = setTimeout(run, 15 * 1000)
+    const timer = setInterval(run, 24 * 60 * 60 * 1000)
+    return () => {
+      clearTimeout(first)
+      clearInterval(timer)
+    }
+  })
 
   // ── 启动时补一次向量索引 ──
   // 场景：上次 embed 服务没起来 / 进程中途退出，会导致存档有内容但索引缺失。

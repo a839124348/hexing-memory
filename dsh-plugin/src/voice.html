@@ -215,6 +215,13 @@
       <button class="ghost" id="diaryBtn">读今天</button>
     </div>
 
+    <div class="row" style="display:block">
+      <div class="label">音频文件</div>
+      <div class="hint">自动清理：每个会话保留最近 20 条，超过 7 天的删除；想长期保留就自己复制出去。</div>
+      <div class="field-hint" style="margin-top:6px">音频目录：<code id="voiceOutDir">—</code></div>
+      <div class="field-hint">保留目录：<code id="voiceKeepDir">—</code>（手动保留的放这里，不会被自动清理）</div>
+    </div>
+
     <audio id="player" controls hidden></audio>
     <div id="status" class="status"></div>
   </section>
@@ -229,6 +236,7 @@
     breeze_voice_id: '', breeze_model: 'breeze-tts-2', breeze_base: 'https://api.breeze.blue/v1',
     breeze_guidance: 2,
     breeze_instructions: '', breeze_key_source: '', breeze_key_file: '',
+    voice_out_dir: '', voice_keep_dir: '',
     configured: false, deepseek_configured: false, breeze_configured: false,
     diaryToday: 0,
   };
@@ -255,6 +263,8 @@
     $('breezeNotes').value = state.breeze_instructions || '';
     $('breezeBase').value = state.breeze_base || state.breeze_base_default || 'https://api.breeze.blue/v1';
     $('breezeGuidance').value = state.breeze_guidance || 2;
+    $('voiceOutDir').textContent = state.voice_out_dir || '—';
+    $('voiceKeepDir').textContent = state.voice_keep_dir || '—';
 
     const isBreeze = (state.provider || 'deepseek') === 'breeze';
     $('rowBreeze').style.display = isBreeze ? 'block' : 'none';
