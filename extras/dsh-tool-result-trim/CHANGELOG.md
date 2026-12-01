@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- 默认预算提高到 `20000 / 12000 / 6000`，不再对 7k 级文件动手
+- 新增 `skipTools`：默认跳过 `read` / `fs_read` / `read_file` / `read_text` / `view` / `cat` / `open`，避免切掉代码中段
+- 通过 assistant 的 `tool-call` 建立 `callId -> toolName` 映射，`deriveMessages` 和 `deriveEventMessage` 都按工具名判断
+- `skipTools` 变化会重置裁剪缓存，避免用旧副本
+- README 同步新默认值、跳过规则和 tokenMeter 局限
+
 ## 0.3.3
 
 - 配置路径遵循 `DSH_HOME`（和 `install.js` 保持一致），不再固定读 `~/.dsh`

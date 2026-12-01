@@ -24,9 +24,10 @@ export const name = 'tool-result-trim';
 
 const DEFAULTS = {
   enabled: true,
-  maxChars: 6000,
-  headChars: 4000,
-  tailChars: 1500,
+  maxChars: 20000,
+  headChars: 12000,
+  tailChars: 6000,
+  skipTools: ['read', 'fs_read', 'read_file', 'read_text', 'view', 'cat', 'open'],
 };
 
 const TRIM_MARK = '[... tool result trimmed';
@@ -37,6 +38,16 @@ const CONFIG_PATH = process.env.TOOL_RESULT_TRIM_CONFIG
 const PATCHED = new WeakSet();
 const COPIES = new WeakMap();   // original message -> { key, copy }
 const ORIGINAL = new WeakMap(); // trimmed copy -> original message
+const TOOL_NAMES = new WeakMap(); // session -> Map<toolCallId, toolName>
+
+function normalizeSkipTools(raw) {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(',')
+      : DEFAULTS.skipTools;
+  return [...new Set(list.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean))];
+}
 
 function resolveConfig(raw = {}) {
   const maxChars = Math.max(200, Number(raw.maxChars) || DEFAULTS.maxChars);
@@ -56,6 +67,7 @@ function resolveConfig(raw = {}) {
     maxChars,
     headChars,
     tailChars,
+    skipTools: normalizeSkipTools(raw.skipTools),
   };
 }
 
@@ -73,7 +85,7 @@ function loadLiveConfig(base = {}) {
 }
 
 function configKey(cfg) {
-  return cfg.maxChars + '/' + cfg.headChars + '/' + cfg.tailChars;
+  return cfg.maxChars + '/' + cfg.headChars + '/' + cfg.tailChars + '|' + (cfg.skipTools || []).join(',');
 }
 
 function textOf(content) {
@@ -90,10 +102,11 @@ function codePoints(text) {
   return Array.from(String(text || ''));
 }
 
-function trimMessage(input, cfg) {
+function trimMessage(input, cfg, toolName) {
   const msg = ORIGINAL.get(input) || input;
   if (!msg || msg.role !== 'tool') return msg;
   if (!cfg.enabled) return msg;
+  if (toolName && Array.isArray(cfg.skipTools) && cfg.skipTools.includes(String(toolName).toLowerCase())) return msg;
 
   const content = msg.content;
   const text = textOf(content);
@@ -139,9 +152,22 @@ function trimMessage(input, cfg) {
   return out;
 }
 
-function visibleMessage(msg, cfg) {
+function toolNameMap(messages) {
+  const names = new Map();
+  for (const msg of messages || []) {
+    if (!msg || msg.role !== 'assistant' || !Array.isArray(msg.content)) continue;
+    for (const block of msg.content) {
+      if (block && block.type === 'tool-call' && block.id) {
+        names.set(String(block.id), String(block.name || ''));
+      }
+    }
+  }
+  return names;
+}
+
+function visibleMessage(msg, cfg, toolName) {
   if (!cfg.enabled) return ORIGINAL.get(msg) || msg;
-  return trimMessage(msg, cfg);
+  return trimMessage(msg, cfg, toolName);
 }
 
 /**
@@ -168,7 +194,9 @@ export function patchSession(session, rawConfigOrGetter = {}) {
       try {
         if (!Array.isArray(out)) return out;
         const cfg = getConfig();
-        return out.map((msg) => visibleMessage(msg, cfg));
+        const names = toolNameMap(out);
+        TOOL_NAMES.set(session, names);
+        return out.map((msg) => visibleMessage(msg, cfg, msg && msg.toolCallId ? names.get(String(msg.toolCallId)) : undefined));
       } catch {
         return out;
       }
@@ -178,7 +206,8 @@ export function patchSession(session, rawConfigOrGetter = {}) {
     session.deriveEventMessage = function (event) {
       const out = origDeriveEvent.apply(session, arguments);
       try {
-        return visibleMessage(out, getConfig());
+        const names = TOOL_NAMES.get(session);
+        return visibleMessage(out, getConfig(), out && out.toolCallId && names ? names.get(String(out.toolCallId)) : undefined);
       } catch {
         return out;
       }

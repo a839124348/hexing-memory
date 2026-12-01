@@ -5,12 +5,13 @@
 「简牍」取竹简记事的意象：留下的是一段有边界、可读的记录，而不是整车原始木料。  
 它只改模型看到的工具结果视图，不改会话事件存储，也不删除任何原始内容。
 
-> 注意：这是**内容盲的头尾裁剪**，不判断中间是否重要。读代码、配置文件、长文档时不要开；它适合长日志、MCP 返回、网页正文这类“中间通常不是结论”的输出。原料还在 session log，但模型在请求里拿不到中间，也没有回取入口。
+> 注意：这是**内容盲的头尾裁剪**，不判断中间是否重要。默认跳过 `read` 等读文件类工具；但如果代码、配置是通过其他工具返回的，中间仍可能被切。它适合长日志、MCP 返回、网页正文这类“中间通常不是结论”的输出。原料还在 session log，但模型在请求里拿不到中间，也没有回取入口。
 
 ## 它做什么
 
 - 只处理 `role === 'tool'` 的文本块
 - 总文本超过 `maxChars`：保留头部 + 尾部，中间换成一行标记
+- **默认跳过读文件类工具**（`read` / `fs_read` / `read_file` / `read_text` / `view` / `cat` / `open`），避免切掉代码中段
 - 小结果原样返回
 - 图片、结构化块保持原顺序
 - **不改会话事件存储**；原始结果仍在 session log 里
@@ -19,16 +20,17 @@
 裁剪后的样子：
 
 ```text
-[... 前 4000 字 ...]
+[... 前 12000 字 ...]
 
-[... tool result trimmed: 120000 -> 5500 chars; original remains in the session log]
+[... tool result trimmed: 120000 -> 18100 chars; original remains in the session log]
 
-[... 后 1500 字 ...]
+[... 后 6000 字 ...]
 ```
 
 ## 优点
 
 - **省上下文**：一个 12 万 token 的工具结果，进入请求时压到约 1.5 千 token
+- **不误伤文件读取**：默认跳过读文件类工具，代码/配置的中间实现不会被切掉
 - **缓存安全**：同一个结果每次裁出的文本逐字相同，历史前缀不因下一轮而改变
 - **不改数据**：只包视图出口，session log 里的原始结果永远保留
 - **随时开关**：运行时开关下一轮生效，不用卸载、不用重启
@@ -108,9 +110,9 @@ node install.js --profile web --dry-run
       name: 'D:/你的路径/dsh-jiandu/index.js'
       config:
         enabled: true
-        maxChars: 6000
-        headChars: 4000
-        tailChars: 1500
+        maxChars: 20000
+        headChars: 12000
+        tailChars: 6000
 ```
 
 重启 DSH。它不依赖核星数据目录，也不注册工具；可以单独装，也可以和核星一起装。
@@ -135,12 +137,14 @@ node install.js --profile web --dry-run
 | 字段 | 默认 | 说明 |
 |:--|:--|:--|
 | `enabled` | `true` | 运行时开关；`false` 时视图返回原消息 |
-| `maxChars` | `6000` | 超过这个字符数才裁剪 |
-| `headChars` | `4000` | 保留头部字符数 |
-| `tailChars` | `1500` | 保留尾部字符数 |
+| `maxChars` | `20000` | 超过这个字符数才裁剪 |
+| `headChars` | `12000` | 保留头部字符数 |
+| `tailChars` | `6000` | 保留尾部字符数 |
+| `skipTools` | `read` / `fs_read` / `read_file` / `read_text` / `view` / `cat` / `open` | 这些工具的结果不裁；可传数组或逗号分隔字符串 |
 
 profile 里的 `config` 是启动默认值；`~/.dsh/tool-result-trim.json` 里的同名字段覆盖它。  
-`headChars + tailChars` 超过 `maxChars` 时会自动按比例缩到预算内。
+`headChars + tailChars` 超过 `maxChars` 时会自动按比例缩到预算内。  
+读文件类工具默认不裁；如果某个工具名不在列表里，可以自己加进 `skipTools`。
 
 ## 缓存影响
 
@@ -204,7 +208,7 @@ DSH 的 token-meter 走模块级 `deriveEventMessage`，不是 session 实例上
 npm test
 ```
 
-当前 15 个单元测试，覆盖短结果、长结果、图片块、多文本块、重复裁剪、运行时开关、`deriveMessages` 和 `deriveEventMessage` 两条路径，以及版本比较。
+当前 21 个单元测试，覆盖短结果、长结果、图片块、多文本块、重复裁剪、读文件跳过、工具名映射、运行时开关、`deriveMessages` 和 `deriveEventMessage` 两条路径，以及版本比较。
 
 ## License
 

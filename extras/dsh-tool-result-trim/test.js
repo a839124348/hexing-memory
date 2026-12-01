@@ -81,6 +81,47 @@ ok('head/tail 超预算时按比例缩小', () => {
   assert.ok(c.headChars + c.tailChars <= 200);
 });
 
+ok('默认预算与 skipTools', () => {
+  const c = resolveConfig({});
+  assert.equal(c.maxChars, 20000);
+  assert.equal(c.headChars, 12000);
+  assert.equal(c.tailChars, 6000);
+  assert.ok(c.skipTools.includes('read'));
+});
+
+ok('读文件工具默认不裁', () => {
+  const assistant = { role: 'assistant', content: [{ type: 'tool-call', id: 'call-read', name: 'read' }] };
+  const tool = { role: 'tool', toolCallId: 'call-read', content: [{ type: 'text', text: 'A'.repeat(500) }] };
+  const s = makeSession([assistant, tool]);
+  assert.equal(patchSession(s, cfg), true);
+  const out = s.deriveMessages();
+  assert.equal(out[1].content[0].text, 'A'.repeat(500));
+});
+
+ok('非跳过工具仍然裁', () => {
+  const assistant = { role: 'assistant', content: [{ type: 'tool-call', id: 'call-bash', name: 'bash' }] };
+  const tool = { role: 'tool', toolCallId: 'call-bash', content: [{ type: 'text', text: 'A'.repeat(500) }] };
+  const s = makeSession([assistant, tool]);
+  assert.equal(patchSession(s, cfg), true);
+  const out = s.deriveMessages();
+  assert.ok(out[1].content[0].text.includes(TRIM_MARK));
+});
+
+ok('deriveEventMessage 复用工具名映射', () => {
+  const assistant = { role: 'assistant', content: [{ type: 'tool-call', id: 'call-read', name: 'read' }] };
+  const tool = { role: 'tool', toolCallId: 'call-read', content: [{ type: 'text', text: 'A'.repeat(500) }] };
+  const s = makeSession([assistant, tool]);
+  assert.equal(patchSession(s, cfg), true);
+  s.deriveMessages();
+  const out = s.deriveEventMessage({ type: 'tool/result', msg: tool });
+  assert.equal(out.content[0].text, 'A'.repeat(500));
+});
+
+ok('skipTools 支持自定义列表', () => {
+  const c = resolveConfig({ ...cfg, skipTools: ['read', 'search_web'] });
+  assert.deepEqual(c.skipTools, ['read', 'search_web']);
+});
+
 ok('配置路径遵循 DSH_HOME', () => {
   const home = path.join(os.tmpdir(), 'jiandu-dsh-home-test');
   const env = { ...process.env, DSH_HOME: home };
