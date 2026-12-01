@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.3
+
+- 配置路径遵循 `DSH_HOME`（和 `install.js` 保持一致），不再固定读 `~/.dsh`
+- README 增加“已知局限”：tokenMeter 绕过视图补丁、头尾裁剪会丢中间、主会话 1M 窗口不建议开启
+- 明确简牍定位：补充官方 pruner，不是替代
+
 ## 0.3.2
 
 - 版本检查优先读取 codeload 的 main 分支包，完全绕开 GitHub API 限流

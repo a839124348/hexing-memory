@@ -1,4 +1,7 @@
 import assert from 'node:assert';
+import { execFileSync } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
 import { apply, patchSession, trimMessage, resolveConfig, TRIM_MARK } from './index.js';
 import { compareVersions } from './update-check.js';
 
@@ -76,6 +79,19 @@ ok('已带标记的消息不二次裁剪', () => {
 ok('head/tail 超预算时按比例缩小', () => {
   const c = resolveConfig({ maxChars: 200, headChars: 200, tailChars: 200 });
   assert.ok(c.headChars + c.tailChars <= 200);
+});
+
+ok('配置路径遵循 DSH_HOME', () => {
+  const home = path.join(os.tmpdir(), 'jiandu-dsh-home-test');
+  const env = { ...process.env, DSH_HOME: home };
+  delete env.TOOL_RESULT_TRIM_CONFIG;
+  const url = new URL('./index.js', import.meta.url).href;
+  const code = `const m = await import(${JSON.stringify(url)}); console.log(m.CONFIG_PATH);`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', code], {
+    encoding: 'utf8',
+    env,
+  }).trim();
+  assert.equal(out, path.join(home, 'tool-result-trim.json'));
 });
 
 ok('enabled=false 挂载但返回原文', () => {

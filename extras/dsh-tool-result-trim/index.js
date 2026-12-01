@@ -30,8 +30,9 @@ const DEFAULTS = {
 };
 
 const TRIM_MARK = '[... tool result trimmed';
+const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 const CONFIG_PATH = process.env.TOOL_RESULT_TRIM_CONFIG
-  || path.join(os.homedir(), '.dsh', 'tool-result-trim.json');
+  || path.join(DSH_HOME, 'tool-result-trim.json');
 
 const PATCHED = new WeakSet();
 const COPIES = new WeakMap();   // original message -> { key, copy }

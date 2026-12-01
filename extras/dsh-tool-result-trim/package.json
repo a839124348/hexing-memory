@@ -1,6 +1,6 @@
 {
   "name": "dsh-jiandu",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "简牍：DSH 工具结果视图层裁剪，只把有界的结果交给模型。",
   "type": "module",
   "main": "index.js",
