@@ -1,9 +1,9 @@
-# 核星记忆 / Hexing Memory · 开源版（v0.7.6）
+# 核星记忆 / Hexing Memory · 开源版（v0.7.7）
 
 给个人用户用的 AI 长期记忆：**实时跨会话 + 自动 LLM 提炼建链 + 完整向量库**。
 当前以 DSH（DeepSeek Harness）插件形式交付；核心引擎是纯 JS，可接其他平台。
 
-**版本：v0.7.6**（任务模式 + 简牍退役 + 本地体检 + 链网整理 + Breeze TTS + 会话语音三档 + 逐轮情绪 + 后端标记 + 日记情绪 + 重播/尾部补齐 + 音频清理 + 导演式表演指令 + 用户端上下文缓存体检）。
+**版本：v0.7.7**（任务模式 + 简牍退役 + 本地体检 + 链网整理 + Breeze TTS + 会话语音三档 + 逐轮情绪 + 后端标记 + 日记情绪 + 重播/尾部补齐 + 音频清理 + 导演式表演指令 + 用户端上下文缓存体检/原因归因）。
 
 ## 星核卖点
 
@@ -133,8 +133,10 @@ DSH 0.2.2+ 自带 `spill-policy`：工具结果超过 `maxInlineTokens`（默认
 - 最大的 N 条消息（默认不返回内容预览）；
 - tool result 数量、字符数、spill 预览/视图裁剪标记；
 - 最近一次 provider usage 的 uncached/cacheRead/cacheWrite，以及缓存命中率；
-- 候选中断原因：request header 变化、tool 目录变化、compaction/prune、developer/message、image/offload；
-- 最近 400 条事件里的 request/header、compaction/prune、tool 增删、image/offload 计数。
+- 五档缓存状态：**正常 / 预热 / 漂移 / 未命中 / 断崖**；单步命中率下跌 ≥50 个点记一次断崖；
+- 最近最多 20 步的 token 时间线，标出 MISS / DRIFT / 无 cache 字段；
+- 候选中断原因：request header reason（change/series）、tool 目录增减、system prompt 更新、compaction/prune、image/offload、距上次请求的分钟数（可能超过缓存 TTL）；
+- 如果本地没有任何前缀变化，会明确写“可能是 provider 侧未命中、TTL 或缓存不可用”，不硬编一个原因。
 
 缓存命中率来自 provider 回执；如果 provider 不返回 cache 字段，会明确标成 `unknown`，不会假装成 miss。
 

@@ -101,6 +101,15 @@
   </section>
 
   <section>
+    <h2>每步缓存时间线</h2>
+    <table>
+      <thead><tr><th>turn/step</th><th>uncached</th><th>cacheRead</th><th>cacheWrite</th><th>output</th><th>命中率</th><th>标记</th></tr></thead>
+      <tbody id="timeline"></tbody>
+    </table>
+    <p class="small" style="margin-top:6px">命中率 = cacheRead / (uncached + cacheRead + cacheWrite)；低于 100% 时显示为 99.9% 封顶，避免误导。</p>
+  </section>
+
+  <section>
     <h2>缓存命中与中断线索</h2>
     <div class="card" id="cacheBox">读取中…</div>
   </section>
@@ -130,6 +139,7 @@
   var cards = document.getElementById('cards');
   var rolesBody = document.getElementById('roles');
   var largestBody = document.getElementById('largest');
+  var timelineBody = document.getElementById('timeline');
   var cacheBox = document.getElementById('cacheBox');
   var recentBox = document.getElementById('recentBox');
   var raw = document.getElementById('raw');
@@ -162,9 +172,10 @@
     return el('span', text, 'pill ' + (cls || ''));
   }
   function statusClass(status) {
-    if (status === 'hit') return 'ok';
-    if (status === 'miss') return 'bad';
-    if (status === 'partial') return 'warn';
+    if (status === 'ok' || status === 'hit') return 'ok';
+    if (status === 'warm' || status === 'partial') return 'warn';
+    if (status === 'drift') return 'warn';
+    if (status === 'miss' || status === 'cliff') return 'bad';
     return 'muted';
   }
   function render(report) {
@@ -172,13 +183,14 @@
     sessionLine.textContent = '会话：' + (session || '—');
     var c = report.context || {};
     var cache = report.cache || {};
+    var health = cache.health || {};
     var msgs = report.messages || {};
     var tools = msgs.toolResults || {};
     cards.innerHTML = '';
-    cards.appendChild(card('上下文占用', pct(c.occupancy), 'window ' + fmt(c.contextWindow) + ' · projected ' + fmt(c.projectedTokens)));
-    cards.appendChild(card('缓存判定', cache.status || 'unknown', cache.reason || '', statusClass(cache.status)));
-    cards.appendChild(card('缓存命中率', pct(cache.hitRatio), 'cacheRead / prompt'));
-    cards.appendChild(card('工具结果', fmt(tools.count), 'spill ' + fmt(tools.spilled) + ' · trim ' + fmt(tools.trimmed)));
+    cards.appendChild(card('上下文占用', pct(c.occupancy), 'window ' + fmt(c.contextWindow) + ' · projected ' + fmt(c.projectedTokens) + (c.idleMinutes !== null ? ' · 距上次 ' + fmt(c.idleMinutes) + ' 分钟' : '')));
+    cards.appendChild(card('缓存状态', health.label || health.status || '未知', health.reason || cache.reason || '', statusClass(health.status)));
+    cards.appendChild(card('缓存命中率', pct(health.hitRatio !== undefined ? health.hitRatio : cache.hitRatio), 'cacheRead / prompt'));
+    cards.appendChild(card('断崖 / 工具结果', fmt(health.cliffCount || 0) + ' / ' + fmt(tools.count), 'spill ' + fmt(tools.spilled) + ' · trim ' + fmt(tools.trimmed)));
 
     rolesBody.innerHTML = '';
     (msgs.roles || []).forEach(function (r) {
@@ -209,11 +221,40 @@
       largestBody.appendChild(tr);
     });
 
+    timelineBody.innerHTML = '';
+    (cache.samples || []).forEach(function (s) {
+      var tr = document.createElement('tr');
+      var b = s.buckets || {};
+      var hit = Number(s.hitRatio) || 0;
+      var shown = hit >= 1 ? '100%' : (hit * 100).toFixed(1) + '%';
+      var marks = [];
+      if (s.cacheReported === false) marks.push('无 cache 字段');
+      if (hit < 0.6) marks.push('MISS');
+      else if (hit < 0.95) marks.push('DRIFT');
+      var trCls = hit < 0.6 ? 'bad' : (hit < 0.95 ? 'warn' : '');
+      tr.appendChild(el('td', fmt(s.turn) + '/' + fmt(s.step)));
+      tr.appendChild(el('td', fmt(b.uncachedInputTokens)));
+      tr.appendChild(el('td', fmt(b.cacheReadTokens)));
+      tr.appendChild(el('td', fmt(b.cacheWriteTokens)));
+      tr.appendChild(el('td', fmt(b.outputTokens)));
+      tr.appendChild(el('td', shown, trCls));
+      tr.appendChild(el('td', marks.join(' · ') || '—', 'small ' + trCls));
+      timelineBody.appendChild(tr);
+    });
+    if (!(cache.samples || []).length) {
+      var tr2 = document.createElement('tr');
+      var td2 = el('td', '没有 provider usage 样本', 'muted');
+      td2.colSpan = 7;
+      tr2.appendChild(td2);
+      timelineBody.appendChild(tr2);
+    }
+
     cacheBox.innerHTML = '';
     var head = el('div');
-    head.appendChild(pill(cache.status || 'unknown', statusClass(cache.status)));
-    head.appendChild(el('span', '  ' + (cache.reason || ''), 'muted'));
+    head.appendChild(pill(health.label || health.status || '未知', statusClass(health.status)));
+    head.appendChild(el('span', '  ' + (health.reason || cache.reason || ''), 'muted'));
     cacheBox.appendChild(head);
+    cacheBox.appendChild(el('div', '命中率 = cacheRead / (uncached + cacheRead + cacheWrite)，低于 100% 时按 99.9% 显示', 'small muted'));
     if (cache.lastUsage) {
       var u = cache.lastUsage;
       cacheBox.appendChild(el('div',
@@ -223,14 +264,18 @@
         + ' · output ' + fmt(u.outputTokens), 'small'));
       var bar = el('div', null, 'bar');
       var fill = document.createElement('i');
-      var ratio = Math.max(0, Math.min(1, Number(cache.hitRatio) || 0));
+      var ratio = Math.max(0, Math.min(1, Number(health.hitRatio !== undefined ? health.hitRatio : cache.hitRatio) || 0));
       fill.style.width = (ratio * 100).toFixed(1) + '%';
       bar.appendChild(fill);
       cacheBox.appendChild(bar);
     } else {
       cacheBox.appendChild(el('div', '没有 provider usage 样本', 'small muted'));
     }
+    if (health.cliffCount) {
+      cacheBox.appendChild(el('div', '本会话断崖次数：' + fmt(health.cliffCount), 'small bad'));
+    }
     if (cache.candidates && cache.candidates.length) {
+      cacheBox.appendChild(el('div', '可能原因：', 'small'));
       var ul = document.createElement('ul');
       cache.candidates.forEach(function (x) { ul.appendChild(el('li', x)); });
       cacheBox.appendChild(ul);
@@ -246,7 +291,12 @@
     var flags = [];
     if (report.recent && report.recent.headerChanged) flags.push('header 变了');
     if (report.recent && report.recent.toolsChanged) flags.push('tool 列表变了');
+    if (report.recent && report.recent.headerReason) flags.push('header reason=' + report.recent.headerReason);
+    if (report.recent && report.recent.systemPromptChanged) flags.push('system prompt 变了');
+    if (report.recent && report.recent.idleMs !== null && report.recent.idleMs !== undefined) flags.push('距上次 ' + Math.round(report.recent.idleMs / 60000) + ' 分钟');
     if (flags.length) recentBox.appendChild(el('div', flags.join(' · '), 'small warn'));
+    if (report.recent && (report.recent.toolAdds || []).length) recentBox.appendChild(el('div', '工具加入：' + report.recent.toolAdds.join(', '), 'small'));
+    if (report.recent && (report.recent.toolRemoves || []).length) recentBox.appendChild(el('div', '工具移除：' + report.recent.toolRemoves.join(', '), 'small'));
 
     var warnings = report.warnings || [];
     if (warnings.length) {

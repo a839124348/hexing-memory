@@ -53,9 +53,10 @@ ok('默认不返回内容预览', () => {
 
 ok('缓存 miss 时给候选原因', () => {
   const events = [
-    { type: 'request/header', data: { header: { config: { provider: 'p', model: 'm1' }, tools: [] } } },
-    { type: 'request/header', data: { header: { config: { provider: 'p', model: 'm2' }, tools: [] } } },
-    { type: 'compaction/prune', data: {} },
+    { type: 'request/header', time: 1000, data: { reason: 'initial', header: { config: { provider: 'p', model: 'm1' }, tools: [] } } },
+    { type: 'request/header', time: 2000, data: { reason: 'change', header: { config: { provider: 'p', model: 'm2' }, tools: [] } } },
+    { type: 'developer/message', time: 2100, data: { message: { content: [{ type: 'tool-addition', toolName: 'memory_chain' }] } } },
+    { type: 'compaction/prune', time: 2200, data: {} },
   ];
   const r = buildContextReport({
     messages,
@@ -64,8 +65,38 @@ ok('缓存 miss 时给候选原因', () => {
     events,
   });
   assert.equal(r.cache.status, 'miss');
-  assert.ok(r.cache.candidates.some((x) => x.includes('request header')));
+  assert.ok(r.cache.candidates.some((x) => x.includes('reason=change')));
   assert.ok(r.cache.candidates.some((x) => x.includes('compaction')));
+  assert.ok(r.cache.candidates.some((x) => x.includes('memory_chain')));
+  assert.equal(r.recent.toolAdds[0], 'memory_chain');
+  assert.equal(r.recent.idleMs, 1000);
+});
+
+ok('缓存断崖：单步下跌 50 个点', () => {
+  const events = [];
+  const hits = [0.9, 0.9, 0.9, 0.9, 0.1];
+  hits.forEach((hit, i) => {
+    const prompt = 1000;
+    events.push({
+      type: 'assistant/message',
+      time: 1000 + i * 100,
+      data: {
+        turn: 1,
+        step: i + 1,
+        usage: {
+          inputTokens: Math.round(prompt * (1 - hit)),
+          cacheReadTokens: Math.round(prompt * hit),
+          cacheWriteTokens: 0,
+          outputTokens: 10,
+        },
+      },
+    });
+  });
+  const r = buildContextReport({ messages, meter, events });
+  assert.equal(r.cache.samples.length, 5);
+  assert.equal(r.cache.health.status, 'cliff');
+  assert.equal(r.cache.health.cliffCount, 1);
+  assert.ok(r.cache.candidates.some((x) => x.includes('断崖')));
 });
 
 ok('上下文占用与 warning', () => {

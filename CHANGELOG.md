@@ -5,6 +5,15 @@
 
 > 用户向的星核卖点见 [docs/星核卖点.md](docs/星核卖点.md)；本文件保留技术明细。
 
+## [0.7.7] - 2026-12-01
+
+### Added
+
+- **缓存原因归因**：`/context-report` 增加五档状态（正常/预热/漂移/未命中/断崖）、断崖计数、最近 20 步 token 时间线。
+- 归因线索：`request/header` 的 `reason=change/series`、tool 目录增减、system prompt 更新、compaction/prune、image/offload、距上次请求分钟数（可能超过缓存 TTL）。
+- 没有任何本地变化时明确写“可能是 provider 侧未命中/TTL”，不硬编原因。
+- 页面增加 observed/estimated 说明和严格命中率公式。
+
 ## [0.7.6] - 2026-12-01
 
 ### Changed
