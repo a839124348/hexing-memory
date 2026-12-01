@@ -5,6 +5,18 @@
 
 > 用户向的星核卖点见 [docs/星核卖点.md](docs/星核卖点.md)；本文件保留技术明细。
 
+## [0.7.5] - 2026-12-01
+
+### Added
+
+- **`context_cache_report` 只读工具**：分析当前会话的上下文构成、token 压力、provider 缓存命中/中断线索；不改历史、不裁剪。
+- 报告包含角色分布、最大消息、tool result spill/裁剪标记、最近 usage 的 cacheRead/cacheWrite、request header/tool 目录/compaction/prune 等候选中断原因。
+
+### Changed
+
+- **简牍退役**：DSH 0.2.2+ 自带 `spill-policy`，在 append 前完成工具结果预算 + spill locator；简牍的视图层裁剪重复且绕过 tokenMeter，默认关闭，不再推荐安装。
+- README 更新简牍定位和 `context_cache_report` 使用说明。
+
 ## [0.7.4] - 2026-12-01
 
 ### Changed

@@ -27,11 +27,12 @@ import { applyTaskMode } from './task-mode.js'
 
 const require = createRequire(import.meta.url)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const { buildContextReport } = require(path.join(__dirname, '..', '..', 'src', 'context-report.js'))
 
 const APP_NAME = '核星记忆'
 const APP_NAME_EN = 'Hexing Memory'
 // 版本号单一来源：dsh-plugin/package.json；读不到再退回常量
-let APP_VERSION = '0.7.4'
+let APP_VERSION = '0.7.5'
 try {
   const pkg = require(path.join(__dirname, '..', 'package.json'))
   if (pkg && pkg.version) APP_VERSION = String(pkg.version)
@@ -1955,6 +1956,53 @@ export function apply(ctx: Context) {
       }
     },
   })
+
+  // ── 上下文缓存体检：只读分析，不裁剪、不改历史 ──
+  ctx.tools.register(defineTool({
+    name: 'context_cache_report',
+    description: '只读分析当前会话的上下文构成、token 压力、缓存命中/中断线索。不会修改上下文或缓存。',
+    parameters: {
+      top: { type: 'number', description: '列出最大的 N 条消息，默认 8，最大 30' },
+      previewChars: { type: 'number', description: '每条消息的预览字符数，默认 0（不显示内容），最大 200' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value, null, 1) }],
+    },
+    async execute(args: any, exec: any) {
+      const session = exec && exec.agent && exec.agent.session
+      if (!session) throw new Error('需要会话上下文')
+      const get = (name: string) => {
+        try { return (ctx as any).get ? (ctx as any).get(name) : (ctx as any)[name] } catch { return undefined }
+      }
+      const meter = get('tokenMeter')
+      const projections = get('sessionProjections')
+      const stateOf = (key: string) => {
+        try { return projections && typeof projections.stateOf === 'function' ? projections.stateOf(session, key) : undefined } catch { return undefined }
+      }
+      let measurement: any
+      try { measurement = meter && typeof meter.measure === 'function' ? meter.measure(session) : undefined } catch { /* ignore */ }
+      let header: any
+      try { header = typeof session.requestHeader === 'function' ? session.requestHeader() : undefined } catch { /* ignore */ }
+      let messages: any[] = []
+      try { messages = typeof session.deriveMessages === 'function' ? session.deriveMessages() : [] } catch { /* ignore */ }
+      let events: any[] = []
+      try {
+        const end = Number(session.seq) || 0
+        events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents(Math.max(0, end - 400), end) : []
+      } catch { /* ignore */ }
+      return buildContextReport({
+        messages,
+        header,
+        usage: stateOf('tokenUsage'),
+        pressure: stateOf('contextPressure'),
+        measurement,
+        events,
+        top: args && args.top,
+        previewChars: args && args.previewChars,
+      })
+    },
+  }))
 
   registerTool(defineTool({
     name: 'toolbox',

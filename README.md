@@ -1,9 +1,9 @@
-# 核星记忆 / Hexing Memory · 开源版（v0.7.4）
+# 核星记忆 / Hexing Memory · 开源版（v0.7.5）
 
 给个人用户用的 AI 长期记忆：**实时跨会话 + 自动 LLM 提炼建链 + 完整向量库**。
 当前以 DSH（DeepSeek Harness）插件形式交付；核心引擎是纯 JS，可接其他平台。
 
-**版本：v0.7.4**（任务模式 + 简牍 + 本地体检 + 链网整理 + Breeze TTS + 会话语音三档 + 逐轮情绪 + 后端标记 + 日记情绪 + 重播/尾部补齐 + 音频清理 + 导演式表演指令 + 同场景关键词替换）。
+**版本：v0.7.5**（任务模式 + 简牍退役 + 本地体检 + 链网整理 + Breeze TTS + 会话语音三档 + 逐轮情绪 + 后端标记 + 日记情绪 + 重播/尾部补齐 + 音频清理 + 导演式表演指令 + 上下文缓存体检）。
 
 ## 星核卖点
 
@@ -105,7 +105,7 @@ node tools/make-task-preset.js --apply
 
 ### 记忆工具箱
 
-常驻工具只保留 `memory_write` / `memory_search` / `memory_recall`。  
+常驻工具只保留 `memory_write` / `memory_search` / `memory_recall`，外加只读的 `context_cache_report`。  
 写链、话题、说明书、身份、唤醒、心路、草稿、支持库、回填、音乐等低频工具收在 `toolbox` 的 `memory-admin` 组里，避免所有 schema 一直占注意力：
 
 ```text
@@ -116,29 +116,31 @@ toolbox action=close group=memory-admin
 
 普通聊天、任务模式都用同一个工具箱；不需要低频工具时，模型只看到常驻入口。
 
-## 可选插件：简牍（工具结果裁剪）
+## 简牍已退役
 
-`extras/dsh-tool-result-trim/` 是独立的小插件，不并进核星主插件，也不默认加载。  
-独立仓库：[a839124348/dsh-jiandu](https://github.com/a839124348/dsh-jiandu)。
-它只处理 `tool/result` 的文本块：超过 6000 字时保留头部 + 尾部，中间换成一行标记；不改会话事件存储，关掉就恢复原样。
+DSH 0.2.2+ 自带 `spill-policy`：工具结果超过 `maxInlineTokens`（默认 12500）时，在写入 session **之前**换成预览 + spill locator，完整内容落到本地文件，模型用 `read`/`grep` 按 locator 回取。它和 tokenMeter 看到的是同一份内容，不会出现“请求裁了、计量没裁”的断层。
 
-想启用时，在 DSH 实际启动的 profile 的 `cordis.patch.yml` 末尾加：
+简牍的视图层裁剪与它重复，而且绕过 tokenMeter，已默认关闭，不再推荐安装。`extras/dsh-tool-result-trim/` 和 [a839124348/dsh-jiandu](https://github.com/a839124348/dsh-jiandu) 只作为历史版本保留。
 
-```yaml
-- insert:
-    - id: tool-result-trim
-      name: 'D:/你的路径/extras/dsh-tool-result-trim/index.js'
-      config:
-        enabled: true
-        maxChars: 6000
-        headChars: 4000
-        tailChars: 1500
+## 上下文缓存体检
+
+新增只读工具 `context_cache_report`：分析当前会话的上下文构成、token 压力、provider 缓存命中/中断线索。它不裁剪、不改历史、不写缓存。
+
+```text
+context_cache_report top=8 previewChars=0
 ```
 
-不需要就不要加；它和核星记忆、任务模式都没有数据依赖。  
-加进 profile 后，DSH 左侧 **插件 → 内置插件配置 → 工具结果裁剪** 里有一个开关；切换写 `~/.dsh/tool-result-trim.json`，下一轮生效，不用重启。  
-同一张卡片里还会检查简牍版本：发现新版本会先问，同意后下载完整更新包，备份到 `~/.dsh/jiandu-backups/`，失败自动回滚；更新后重启 DSH 生效。  
-单独测试：`node extras/dsh-tool-result-trim/test.js`。
+报告包括：
+
+- 上下文窗口、pressure/projected tokens、占用率、剩余量；
+- system/user/assistant/tool 各角色的消息数、token、占比；
+- 最大的 N 条消息（默认不返回内容预览）；
+- tool result 数量、字符数、spill 预览/视图裁剪标记；
+- 最近一次 provider usage 的 uncached/cacheRead/cacheWrite，以及缓存命中率；
+- 候选中断原因：request header 变化、tool 目录变化、compaction/prune、developer/message、image/offload；
+- 最近 400 条事件里的 request/header、compaction/prune、tool 增删、image/offload 计数。
+
+缓存命中率来自 provider 回执；如果 provider 不返回 cache 字段，会明确标成 `unknown`，不会假装成 miss。
 
 ## 鱼的声音（可选 TTS）
 
