@@ -32,7 +32,7 @@ const { buildContextReport } = require(path.join(__dirname, '..', '..', 'src', '
 const APP_NAME = '核星记忆'
 const APP_NAME_EN = 'Hexing Memory'
 // 版本号单一来源：dsh-plugin/package.json；读不到再退回常量
-let APP_VERSION = '0.7.7'
+let APP_VERSION = '0.7.8'
 try {
   const pkg = require(path.join(__dirname, '..', 'package.json'))
   if (pkg && pkg.version) APP_VERSION = String(pkg.version)

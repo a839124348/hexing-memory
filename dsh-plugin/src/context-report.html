@@ -77,7 +77,11 @@
       <p class="sub" id="sessionLine">会话：读取中…</p>
       <p class="sub">只读分析，不裁剪、不改历史、不进入模型上下文。</p>
     </div>
-    <button id="refresh" type="button">刷新</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+      <button id="copy" type="button">复制给 LLM</button>
+      <button id="download" type="button">下载报告</button>
+      <button id="refresh" type="button">刷新</button>
+    </div>
   </header>
 
   <div id="error" class="error" hidden></div>
@@ -144,6 +148,9 @@
   var recentBox = document.getElementById('recentBox');
   var raw = document.getElementById('raw');
   var refresh = document.getElementById('refresh');
+  var copyBtn = document.getElementById('copy');
+  var downloadBtn = document.getElementById('download');
+  var lastReport = null;
 
   function fmt(n) {
     if (n === null || n === undefined || n === '') return '—';
@@ -180,6 +187,7 @@
   }
   function render(report) {
     errorBox.hidden = true;
+    lastReport = report;
     sessionLine.textContent = '会话：' + (session || '—');
     var c = report.context || {};
     var cache = report.cache || {};
@@ -307,6 +315,114 @@
 
     raw.textContent = JSON.stringify(report, null, 2);
   }
+
+  function buildLlmReport(report) {
+    var c = report.context || {};
+    var cache = report.cache || {};
+    var health = cache.health || {};
+    var msgs = report.messages || {};
+    var recent = report.recent || {};
+    var counts = recent.counts || {};
+    var lines = [];
+    lines.push('# DSH 上下文缓存体检报告');
+    lines.push('');
+    lines.push('- 生成时间：' + new Date().toLocaleString('zh-CN'));
+    lines.push('- 会话：' + (session || '—'));
+    lines.push('');
+    lines.push('## 结论');
+    lines.push('');
+    lines.push('- 上下文占用：' + pct(c.occupancy) + '（window ' + fmt(c.contextWindow) + '，projected ' + fmt(c.projectedTokens) + '，剩余 ' + fmt(c.remaining) + '）');
+    lines.push('- 缓存状态：' + (health.label || health.status || '未知') + '（命中率 ' + pct(health.hitRatio !== undefined ? health.hitRatio : cache.hitRatio) + '，断崖 ' + fmt(health.cliffCount || 0) + ' 次）');
+    lines.push('- 工具结果：' + fmt((msgs.toolResults || {}).count) + ' 条，spill ' + fmt((msgs.toolResults || {}).spilled) + ' 条，trim ' + fmt((msgs.toolResults || {}).trimmed) + ' 条');
+    lines.push('- 距上次请求：' + (c.idleMinutes === null || c.idleMinutes === undefined ? '未知' : fmt(c.idleMinutes) + ' 分钟'));
+    lines.push('');
+    lines.push('## 可能原因');
+    lines.push('');
+    if ((cache.candidates || []).length) {
+      cache.candidates.forEach(function (x) { lines.push('- ' + x); });
+    } else {
+      lines.push('- 本地没有发现明显前缀变化；可能是 provider 侧未命中、TTL 或缓存不可用。');
+    }
+    lines.push('');
+    lines.push('## 最近事件');
+    lines.push('');
+    lines.push('- request/header：' + fmt(counts.requestHeaders) + '；reason=' + (recent.headerReason || '—'));
+    lines.push('- compaction/prune：' + fmt(counts.compactions) + '；developer/message：' + fmt(counts.developerMessages) + '；image/offload：' + fmt(counts.imageOffloads));
+    lines.push('- tool 加入：' + ((recent.toolAdds || []).join(', ') || '无'));
+    lines.push('- tool 移除：' + ((recent.toolRemoves || []).join(', ') || '无'));
+    lines.push('');
+    lines.push('## 角色分布');
+    lines.push('');
+    lines.push('| 角色 | 消息数 | token | 字符 | 占比 |');
+    lines.push('|:--|--:|--:|--:|--:|');
+    (msgs.roles || []).forEach(function (r) {
+      lines.push('| ' + r.role + ' | ' + fmt(r.count) + ' | ' + fmt(r.tokens) + ' | ' + fmt(r.chars) + ' | ' + pct(r.share) + ' |');
+    });
+    lines.push('');
+    lines.push('## 每步缓存时间线（最近 20 步）');
+    lines.push('');
+    lines.push('| turn/step | uncached | cacheRead | cacheWrite | output | 命中率 |');
+    lines.push('|:--|--:|--:|--:|--:|--:|');
+    (cache.samples || []).forEach(function (s) {
+      var b = s.buckets || {};
+      var hit = Number(s.hitRatio) || 0;
+      lines.push('| ' + fmt(s.turn) + '/' + fmt(s.step) + ' | ' + fmt(b.uncachedInputTokens) + ' | ' + fmt(b.cacheReadTokens) + ' | ' + fmt(b.cacheWriteTokens) + ' | ' + fmt(b.outputTokens) + ' | ' + (hit >= 1 ? '100%' : (hit * 100).toFixed(1) + '%') + ' |');
+    });
+    lines.push('');
+    lines.push('## 请 LLM 做的事');
+    lines.push('');
+    lines.push('1. 判断缓存断崖最可能由哪一类变化导致：模型/工具目录、system prompt/插件注入、compaction/prune、工具结果裁剪/spill、TTL、provider 侧。');
+    lines.push('2. 指出现有上下文装配中最大的前缀破坏点，并给出最小修复方案。');
+    lines.push('3. 不要修改会话数据；只输出诊断、证据和修复步骤。');
+    lines.push('4. 如果证据不足，明确说“无法判断”，不要猜。');
+    lines.push('');
+    lines.push('## 原始 JSON');
+    lines.push('');
+    lines.push('```json');
+    lines.push(JSON.stringify(report, null, 2));
+    lines.push('```');
+    return lines.join('\n');
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text);
+    return new Promise(function (resolve, reject) {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        ok ? resolve() : reject(new Error('复制失败'));
+      } catch (e) { reject(e); }
+    });
+  }
+
+  copyBtn.addEventListener('click', function () {
+    if (!lastReport) return;
+    var old = copyBtn.textContent;
+    copyText(buildLlmReport(lastReport)).then(function () {
+      copyBtn.textContent = '已复制';
+      setTimeout(function () { copyBtn.textContent = old; }, 1600);
+    }).catch(function () {
+      copyBtn.textContent = '复制失败';
+      setTimeout(function () { copyBtn.textContent = old; }, 1600);
+    });
+  });
+
+  downloadBtn.addEventListener('click', function () {
+    if (!lastReport) return;
+    var blob = new Blob([buildLlmReport(lastReport)], { type: 'text/markdown;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'context-cache-' + (session || 'session').slice(0, 16) + '-' + Date.now() + '.md';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  });
   function load() {
     if (!session) {
       sessionLine.textContent = '会话：缺少 session 参数';
