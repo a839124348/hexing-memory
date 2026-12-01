@@ -497,6 +497,44 @@ window.__ModuleLoader__.load({
       return React.createElement(React.Fragment, null, frame, button, playButton, replayButton, markerEl);
     }
 
+    function CacheReportButton(props) {
+      const sessionId = String((props && props.sessionId) || "");
+      if (!sessionId) return null;
+      const open = () => {
+        const url = JIANDU_API + "/context-report?session=" + encodeURIComponent(sessionId);
+        window.open(url, "_blank", "noopener,noreferrer");
+      };
+      return React.createElement("button", {
+        type: "button",
+        onClick: open,
+        title: "查看当前会话的上下文构成和缓存命中线索（只读，不进入模型上下文）",
+        style: {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "5px",
+          border: "1px solid #e3e6ee",
+          background: "#fff",
+          color: "#4f6bd8",
+          borderRadius: "8px",
+          padding: "4px 8px",
+          fontSize: "12px",
+          cursor: "pointer",
+          fontFamily: "inherit",
+        },
+      },
+        React.createElement("span", {
+          "aria-hidden": "true",
+          style: {
+            width: "6px",
+            height: "6px",
+            borderRadius: "50%",
+            background: "#7d8cf0",
+          },
+        }),
+        "缓存体检"
+      );
+    }
+
     function apply(ctx) {
       installToolTrimIcon();
       ctx.slots.inject("conversation.session.header.utilities", () => ctx.slots.register({
@@ -504,6 +542,11 @@ window.__ModuleLoader__.load({
         id: "hexing-voice-session",
         order: 20,
       }, VoiceSessionToggle));
+      ctx.slots.inject("conversation.session.header.utilities", () => ctx.slots.register({
+        name: "conversation.session.header.utilities",
+        id: "hexing-cache-report",
+        order: 21,
+      }, CacheReportButton));
       ctx.slots.inject("shell.overlay", () => ctx.slots.register({
         name: "shell.overlay",
         id: "hexing-jiandu-update",

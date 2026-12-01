@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>上下文缓存体检</title>
+<style>
+  :root {
+    --bg: #f4f6fb;
+    --card: #fff;
+    --text: #1d2433;
+    --muted: #66708a;
+    --line: #e3e6ee;
+    --green: #1f7a5c;
+    --yellow: #9a6a16;
+    --red: #b23b3b;
+    --blue: #4f6bd8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: linear-gradient(180deg, #eef2fb 0%, var(--bg) 38%);
+    color: var(--text);
+    font-family: ui-sans-serif, "Microsoft YaHei", "PingFang SC", sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .wrap { max-width: 1060px; margin: 0 auto; padding: 28px 20px 56px; }
+  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+  h1 { margin: 0; font-size: 24px; letter-spacing: .02em; }
+  .sub { margin: 5px 0 0; color: var(--muted); font-size: 13px; word-break: break-all; }
+  button {
+    font: inherit; border: 1px solid var(--line); background: #fff; color: var(--blue);
+    border-radius: 9px; padding: 8px 14px; cursor: pointer; white-space: nowrap;
+  }
+  button:hover { border-color: #c8d0e4; background: #f8faff; }
+  .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 14px 16px; box-shadow: 0 6px 22px rgba(20, 30, 60, .05);
+  }
+  .card h2 { margin: 0 0 8px; font-size: 13px; color: var(--muted); font-weight: 600; letter-spacing: .04em; }
+  .big { font-size: 22px; font-weight: 700; line-height: 1.25; }
+  .small { font-size: 12px; color: var(--muted); }
+  .ok { color: var(--green); }
+  .warn { color: var(--yellow); }
+  .bad { color: var(--red); }
+  .muted { color: var(--muted); }
+  section { margin: 16px 0; }
+  section > h2 { font-size: 16px; margin: 0 0 10px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #f7f9fd; color: var(--muted); font-size: 12px; font-weight: 600; }
+  tr:last-child td { border-bottom: 0; }
+  .bar { height: 7px; background: #edf0f7; border-radius: 99px; overflow: hidden; margin-top: 7px; }
+  .bar > i { display: block; height: 100%; background: linear-gradient(90deg, #5b7cfa, #37b98b); border-radius: 99px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; border: 1px solid var(--line); background: #f8faff; }
+  .pill.ok { color: var(--green); border-color: #bfe4d6; background: #effaf5; }
+  .pill.warn { color: var(--yellow); border-color: #f0dfb6; background: #fff9ec; }
+  .pill.bad { color: var(--red); border-color: #f0caca; background: #fff2f2; }
+  ul { margin: 6px 0 0 18px; padding: 0; }
+  li { margin: 3px 0; }
+  details { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+  pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; color: #334; margin: 10px 0 0; }
+  .error { background: #fff2f2; border: 1px solid #f0caca; color: var(--red); border-radius: 12px; padding: 14px 16px; }
+  @media (max-width: 760px) {
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    header { flex-direction: column; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>上下文缓存体检</h1>
+      <p class="sub" id="sessionLine">会话：读取中…</p>
+      <p class="sub">只读分析，不裁剪、不改历史、不进入模型上下文。</p>
+    </div>
+    <button id="refresh" type="button">刷新</button>
+  </header>
+
+  <div id="error" class="error" hidden></div>
+
+  <div class="grid" id="cards"></div>
+
+  <section>
+    <h2>上下文构成</h2>
+    <table>
+      <thead><tr><th>角色</th><th>消息数</th><th>token</th><th>字符</th><th>占比</th></tr></thead>
+      <tbody id="roles"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>最大的消息</h2>
+    <table>
+      <thead><tr><th>#</th><th>角色</th><th>token</th><th>字符</th><th>预览</th></tr></thead>
+      <tbody id="largest"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>缓存命中与中断线索</h2>
+    <div class="card" id="cacheBox">读取中…</div>
+  </section>
+
+  <section>
+    <h2>最近事件</h2>
+    <div class="card" id="recentBox">读取中…</div>
+  </section>
+
+  <section>
+    <h2>原始报告</h2>
+    <details>
+      <summary class="muted">展开 JSON</summary>
+      <pre id="raw"></pre>
+    </details>
+  </section>
+</div>
+
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var session = params.get('session') || '';
+  var top = params.get('top') || '8';
+  var preview = params.get('preview') || '0';
+  var sessionLine = document.getElementById('sessionLine');
+  var errorBox = document.getElementById('error');
+  var cards = document.getElementById('cards');
+  var rolesBody = document.getElementById('roles');
+  var largestBody = document.getElementById('largest');
+  var cacheBox = document.getElementById('cacheBox');
+  var recentBox = document.getElementById('recentBox');
+  var raw = document.getElementById('raw');
+  var refresh = document.getElementById('refresh');
+
+  function fmt(n) {
+    if (n === null || n === undefined || n === '') return '—';
+    var x = Number(n);
+    if (!isFinite(x)) return String(n);
+    return x.toLocaleString('zh-CN');
+  }
+  function pct(n) {
+    if (n === null || n === undefined || !isFinite(Number(n))) return '—';
+    return (Number(n) * 100).toFixed(1) + '%';
+  }
+  function el(tag, text, cls) {
+    var node = document.createElement(tag);
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    if (cls) node.className = cls;
+    return node;
+  }
+  function card(title, value, sub, cls) {
+    var box = el('div', null, 'card');
+    box.appendChild(el('h2', title));
+    box.appendChild(el('div', value, 'big ' + (cls || '')));
+    if (sub) box.appendChild(el('div', sub, 'small'));
+    return box;
+  }
+  function pill(text, cls) {
+    return el('span', text, 'pill ' + (cls || ''));
+  }
+  function statusClass(status) {
+    if (status === 'hit') return 'ok';
+    if (status === 'miss') return 'bad';
+    if (status === 'partial') return 'warn';
+    return 'muted';
+  }
+  function render(report) {
+    errorBox.hidden = true;
+    sessionLine.textContent = '会话：' + (session || '—');
+    var c = report.context || {};
+    var cache = report.cache || {};
+    var msgs = report.messages || {};
+    var tools = msgs.toolResults || {};
+    cards.innerHTML = '';
+    cards.appendChild(card('上下文占用', pct(c.occupancy), 'window ' + fmt(c.contextWindow) + ' · projected ' + fmt(c.projectedTokens)));
+    cards.appendChild(card('缓存判定', cache.status || 'unknown', cache.reason || '', statusClass(cache.status)));
+    cards.appendChild(card('缓存命中率', pct(cache.hitRatio), 'cacheRead / prompt'));
+    cards.appendChild(card('工具结果', fmt(tools.count), 'spill ' + fmt(tools.spilled) + ' · trim ' + fmt(tools.trimmed)));
+
+    rolesBody.innerHTML = '';
+    (msgs.roles || []).forEach(function (r) {
+      var tr = document.createElement('tr');
+      tr.appendChild(el('td', r.role));
+      tr.appendChild(el('td', fmt(r.count)));
+      tr.appendChild(el('td', fmt(r.tokens)));
+      tr.appendChild(el('td', fmt(r.chars)));
+      tr.appendChild(el('td', pct(r.share)));
+      rolesBody.appendChild(tr);
+    });
+    if (!(msgs.roles || []).length) {
+      var tr = document.createElement('tr');
+      var td = el('td', '没有消息', 'muted');
+      td.colSpan = 5;
+      tr.appendChild(td);
+      rolesBody.appendChild(tr);
+    }
+
+    largestBody.innerHTML = '';
+    (msgs.largest || []).forEach(function (m) {
+      var tr = document.createElement('tr');
+      tr.appendChild(el('td', fmt(m.index)));
+      tr.appendChild(el('td', m.role));
+      tr.appendChild(el('td', fmt(m.tokens)));
+      tr.appendChild(el('td', fmt(m.chars)));
+      tr.appendChild(el('td', m.preview || '—', 'muted'));
+      largestBody.appendChild(tr);
+    });
+
+    cacheBox.innerHTML = '';
+    var head = el('div');
+    head.appendChild(pill(cache.status || 'unknown', statusClass(cache.status)));
+    head.appendChild(el('span', '  ' + (cache.reason || ''), 'muted'));
+    cacheBox.appendChild(head);
+    if (cache.lastUsage) {
+      var u = cache.lastUsage;
+      cacheBox.appendChild(el('div',
+        'uncached ' + fmt(u.uncachedInputTokens)
+        + ' · cacheRead ' + fmt(u.cacheReadTokens)
+        + ' · cacheWrite ' + fmt(u.cacheWriteTokens)
+        + ' · output ' + fmt(u.outputTokens), 'small'));
+      var bar = el('div', null, 'bar');
+      var fill = document.createElement('i');
+      var ratio = Math.max(0, Math.min(1, Number(cache.hitRatio) || 0));
+      fill.style.width = (ratio * 100).toFixed(1) + '%';
+      bar.appendChild(fill);
+      cacheBox.appendChild(bar);
+    } else {
+      cacheBox.appendChild(el('div', '没有 provider usage 样本', 'small muted'));
+    }
+    if (cache.candidates && cache.candidates.length) {
+      var ul = document.createElement('ul');
+      cache.candidates.forEach(function (x) { ul.appendChild(el('li', x)); });
+      cacheBox.appendChild(ul);
+    }
+
+    recentBox.innerHTML = '';
+    var counts = (report.recent && report.recent.counts) || {};
+    recentBox.appendChild(el('div',
+      'request/header ' + fmt(counts.requestHeaders)
+      + ' · compaction/prune ' + fmt(counts.compactions)
+      + ' · developer/message ' + fmt(counts.developerMessages)
+      + ' · image/offload ' + fmt(counts.imageOffloads), 'small'));
+    var flags = [];
+    if (report.recent && report.recent.headerChanged) flags.push('header 变了');
+    if (report.recent && report.recent.toolsChanged) flags.push('tool 列表变了');
+    if (flags.length) recentBox.appendChild(el('div', flags.join(' · '), 'small warn'));
+
+    var warnings = report.warnings || [];
+    if (warnings.length) {
+      var ul2 = document.createElement('ul');
+      warnings.forEach(function (x) { ul2.appendChild(el('li', x)); });
+      recentBox.appendChild(ul2);
+    }
+
+    raw.textContent = JSON.stringify(report, null, 2);
+  }
+  function load() {
+    if (!session) {
+      sessionLine.textContent = '会话：缺少 session 参数';
+      errorBox.hidden = false;
+      errorBox.textContent = '请从 DSH 会话右上角的「缓存体检」按钮打开。';
+      return;
+    }
+    refresh.disabled = true;
+    refresh.textContent = '读取中…';
+    fetch('/api/context-report?session=' + encodeURIComponent(session)
+      + '&top=' + encodeURIComponent(top)
+      + '&preview=' + encodeURIComponent(preview), { cache: 'no-store' })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, json: j }; }); })
+      .then(function (x) {
+        if (!x.ok || !x.json || x.json.ok === false) throw new Error((x.json && x.json.error) || '读取失败');
+        render(x.json);
+      })
+      .catch(function (e) {
+        errorBox.hidden = false;
+        errorBox.textContent = e && e.message ? e.message : String(e);
+      })
+      .finally(function () {
+        refresh.disabled = false;
+        refresh.textContent = '刷新';
+      });
+  }
+  refresh.addEventListener('click', load);
+  load();
+})();
+</script>
+</body>
+</html>

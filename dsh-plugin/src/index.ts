@@ -32,7 +32,7 @@ const { buildContextReport } = require(path.join(__dirname, '..', '..', 'src', '
 const APP_NAME = '核星记忆'
 const APP_NAME_EN = 'Hexing Memory'
 // 版本号单一来源：dsh-plugin/package.json；读不到再退回常量
-let APP_VERSION = '0.7.5'
+let APP_VERSION = '0.7.6'
 try {
   const pkg = require(path.join(__dirname, '..', 'package.json'))
   if (pkg && pkg.version) APP_VERSION = String(pkg.version)
@@ -670,6 +670,38 @@ function applyCors(req: any, res: any): void {
   }
 }
 
+function collectContextReport(ctx: any, session: any, args: any = {}) {
+  const get = (name: string) => {
+    try { return (ctx as any).get ? (ctx as any).get(name) : (ctx as any)[name] } catch { return undefined }
+  }
+  const meter = get('tokenMeter')
+  const projections = get('sessionProjections')
+  const stateOf = (key: string) => {
+    try { return projections && typeof projections.stateOf === 'function' ? projections.stateOf(session, key) : undefined } catch { return undefined }
+  }
+  let measurement: any
+  try { measurement = meter && typeof meter.measure === 'function' ? meter.measure(session) : undefined } catch { /* ignore */ }
+  let header: any
+  try { header = typeof session.requestHeader === 'function' ? session.requestHeader() : undefined } catch { /* ignore */ }
+  let messages: any[] = []
+  try { messages = typeof session.deriveMessages === 'function' ? session.deriveMessages() : [] } catch { /* ignore */ }
+  let events: any[] = []
+  try {
+    const end = Number(session.seq) || 0
+    events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents(Math.max(0, end - 400), end) : []
+  } catch { /* ignore */ }
+  return buildContextReport({
+    messages,
+    header,
+    usage: stateOf('tokenUsage'),
+    pressure: stateOf('contextPressure'),
+    measurement,
+    events,
+    top: args && args.top,
+    previewChars: args && args.previewChars,
+  })
+}
+
 function startViewer(ctx: any, app: MemoryApp, embedService?: any, backfill?: any) {
   const port = Number(process.env.MEMORY_VIEWER_PORT || 3099)
   // 图片表情库：和 QQ 桥共用 qq/stickers.json + qq/stickers/。
@@ -800,6 +832,37 @@ function startViewer(ctx: any, app: MemoryApp, embedService?: any, backfill?: an
           }))
         } catch (e: any) {
           res.statusCode = 404
+          res.end(JSON.stringify({ ok: false, error: e && e.message ? e.message : String(e) }))
+        }
+        return
+      }
+      // ── 上下文缓存体检：只读，给用户在本地页面看，不进模型上下文 ──
+      if (url.pathname === '/api/context-report') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        const sid = String(url.searchParams.get('session') || '').trim()
+        if (!sid) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ ok: false, error: '缺少 session 参数' }))
+          return
+        }
+        let session: any
+        try { session = ctx.sessions && typeof ctx.sessions.get === 'function' ? ctx.sessions.get(sid) : undefined } catch { /* ignore */ }
+        if (!session) {
+          try { session = ctx.sessions && typeof ctx.sessions.get === 'function' ? ctx.sessions.get(sid.replace(/^dsh:/, '')) : undefined } catch { /* ignore */ }
+        }
+        if (!session) {
+          res.statusCode = 404
+          res.end(JSON.stringify({ ok: false, error: '找不到会话：' + sid }))
+          return
+        }
+        try {
+          const report = collectContextReport(ctx, session, {
+            top: url.searchParams.get('top'),
+            previewChars: url.searchParams.get('preview'),
+          })
+          res.end(JSON.stringify(report))
+        } catch (e: any) {
+          res.statusCode = 500
           res.end(JSON.stringify({ ok: false, error: e && e.message ? e.message : String(e) }))
         }
         return
@@ -1160,6 +1223,7 @@ function startViewer(ctx: any, app: MemoryApp, embedService?: any, backfill?: an
         '/qq-stickers': 'qq-stickers.html',
         '/task': 'task.html',
         '/tool-trim': 'tool-trim.html',
+        '/context-report': 'context-report.html',
         '/universe': 'viewer.html', '/viewer': 'viewer.html',
       }
       const page = pageMap[url.pathname] || ''
@@ -1956,53 +2020,6 @@ export function apply(ctx: Context) {
       }
     },
   })
-
-  // ── 上下文缓存体检：只读分析，不裁剪、不改历史 ──
-  ctx.tools.register(defineTool({
-    name: 'context_cache_report',
-    description: '只读分析当前会话的上下文构成、token 压力、缓存命中/中断线索。不会修改上下文或缓存。',
-    parameters: {
-      top: { type: 'number', description: '列出最大的 N 条消息，默认 8，最大 30' },
-      previewChars: { type: 'number', description: '每条消息的预览字符数，默认 0（不显示内容），最大 200' },
-    },
-    output: {
-      schema: { type: 'object', additionalProperties: true },
-      render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value, null, 1) }],
-    },
-    async execute(args: any, exec: any) {
-      const session = exec && exec.agent && exec.agent.session
-      if (!session) throw new Error('需要会话上下文')
-      const get = (name: string) => {
-        try { return (ctx as any).get ? (ctx as any).get(name) : (ctx as any)[name] } catch { return undefined }
-      }
-      const meter = get('tokenMeter')
-      const projections = get('sessionProjections')
-      const stateOf = (key: string) => {
-        try { return projections && typeof projections.stateOf === 'function' ? projections.stateOf(session, key) : undefined } catch { return undefined }
-      }
-      let measurement: any
-      try { measurement = meter && typeof meter.measure === 'function' ? meter.measure(session) : undefined } catch { /* ignore */ }
-      let header: any
-      try { header = typeof session.requestHeader === 'function' ? session.requestHeader() : undefined } catch { /* ignore */ }
-      let messages: any[] = []
-      try { messages = typeof session.deriveMessages === 'function' ? session.deriveMessages() : [] } catch { /* ignore */ }
-      let events: any[] = []
-      try {
-        const end = Number(session.seq) || 0
-        events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents(Math.max(0, end - 400), end) : []
-      } catch { /* ignore */ }
-      return buildContextReport({
-        messages,
-        header,
-        usage: stateOf('tokenUsage'),
-        pressure: stateOf('contextPressure'),
-        measurement,
-        events,
-        top: args && args.top,
-        previewChars: args && args.previewChars,
-      })
-    },
-  }))
 
   registerTool(defineTool({
     name: 'toolbox',

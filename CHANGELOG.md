@@ -5,6 +5,14 @@
 
 > 用户向的星核卖点见 [docs/星核卖点.md](docs/星核卖点.md)；本文件保留技术明细。
 
+## [0.7.6] - 2026-12-01
+
+### Changed
+
+- **缓存体检改为用户页面**：从模型工具 `context_cache_report` 改为会话右上角「缓存体检」按钮 + 本地 `/context-report` 页面；只读分析，不进入模型上下文。
+- 新增 `/api/context-report` 只读接口，按 session 返回上下文构成、token 压力、provider cache 命中/中断线索。
+- 模型工具列表恢复为原来的常驻记忆工具，不额外占 schema。
+
 ## [0.7.5] - 2026-12-01
 
 ### Added
