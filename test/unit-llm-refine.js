@@ -40,6 +40,8 @@ check('学习链带正例', prompt.system.includes('EMA 替代全量平均'));
 check('提炼规范覆盖九条链', ['身份', '关系', '约定链', '项目', '学习', '避坑', '存储', '想法', '日常'].every((x) => prompt.system.includes(x)));
 check('提炼规范含节点自包含', prompt.system.includes('自包含'));
 check('提炼规范含建链门槛', prompt.system.includes('至少 3 次'));
+check('项目链一天一节点规则', prompt.system.includes('项目链一天一节点') || prompt.system.includes('一天一节点'));
+check('游戏内事件不进项目链', prompt.system.includes('游戏内事件') && prompt.system.includes('鲸币'));
 const backfillPrompt = buildRefinePrompt(records, chain.list(), [], { mode: 'backfill' });
 check('回填模式带旧历史规则', backfillPrompt.system.includes('旧历史回填模式'));
 const wakePrompt = buildRefinePrompt([
@@ -142,6 +144,72 @@ check('旧节点未删除', !!old);
   }));
   applyChainUpdates(deep, parsedDeep);
   check('超过 4 层不建', deep.get('L5') === null);
+}
+
+// 5d. 日常/项目链按天 upsert：同一天只留一条
+{
+  const dailyRoot = path.join(root, 'daily-upsert');
+  const daily = new ChainStore(dailyRoot);
+  daily.create('日常', '核星');
+  const sameDay = parseRefineResponse(JSON.stringify({
+    chains: [{
+      name: '日常', parent: '核星', nodes: [
+        { t: '2026-11-25 09:00', who: '你', type: 'event', text: '上午写代码' },
+        { t: '2026-11-25 15:00', who: '你', type: 'event', text: '下午调索引' },
+      ],
+    }],
+  }));
+  const ad = applyChainUpdates(daily, sameDay);
+  const dn = daily.get('日常').nodes;
+  check('日常同日只留一条', dn.length === 1, JSON.stringify(dn));
+  check('日常同日文本合并', dn[0].text.includes('上午写代码') && dn[0].text.includes('下午调索引'));
+  check('日常按天 upsert 计数按新增', ad.nodes === 1, JSON.stringify(ad));
+}
+{
+  const projectRoot = path.join(root, 'project-upsert');
+  const project = new ChainStore(projectRoot);
+  project.create('项目链-测试', '项目');
+  const p1 = parseRefineResponse(JSON.stringify({
+    chains: [{
+      name: '项目链-测试', parent: '项目', nodes: [
+        { t: '2026-11-25 09:00', who: '我们', type: 'event', text: '完成 A 模块' },
+        { t: '2026-11-25 18:00', who: '我们', type: 'event', text: '修复 A 模块的问题' },
+      ],
+    }],
+  }));
+  applyChainUpdates(project, p1);
+  const p2 = parseRefineResponse(JSON.stringify({
+    chains: [{
+      name: '项目链-测试', parent: '项目', nodes: [
+        { t: '2026-11-25 20:00', who: '我们', type: 'event', text: 'A 模块验收通过' },
+        { t: '2026-11-26 10:00', who: '我们', type: 'event', text: '开始 B 模块' },
+      ],
+    }],
+  }));
+  applyChainUpdates(project, p2);
+  const pn = project.get('项目链-测试').nodes;
+  check('项目链同日多次提炼仍一条', pn.length === 2, 'nodes=' + pn.length);
+  check('项目链同日多次文本合并', pn[0].text.includes('完成 A 模块') && pn[0].text.includes('A 模块验收通过'));
+  check('项目链跨天保留', pn[1].text.includes('开始 B 模块'));
+}
+
+// 5e. 提炼写入超限：不回退 append，不制造同日第二条
+{
+  const capRoot = path.join(root, 'daily-cap');
+  const capChain = new ChainStore(capRoot);
+  capChain.create('日常', '核星');
+  capChain.upsertDay('日常', { t: '2026-12-01 09:00', type: 'event', text: '甲'.repeat(250) });
+  const capParsed = parseRefineResponse(JSON.stringify({
+    chains: [{
+      name: '日常', parent: '核星', nodes: [
+        { t: '2026-12-01 10:00', who: '你', type: 'event', text: '乙'.repeat(100) },
+      ],
+    }],
+  }));
+  const capApplied = applyChainUpdates(capChain, capParsed);
+  const capNodes = capChain.get('日常').nodes;
+  check('提炼超限不追加节点', capNodes.length === 1, 'nodes=' + capNodes.length);
+  check('提炼超限计入 overflow', capApplied.overflow === 1 && capApplied.nodes === 0, JSON.stringify(capApplied));
 }
 
 // 6. refineWithLLM：假 LLM 成功 / 失败 / 非法输出

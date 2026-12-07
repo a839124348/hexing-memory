@@ -19,6 +19,17 @@ const LOCK_NAME = '.write.lock';
 const STALE_MS = 30 * 1000;
 const DEFAULT_TIMEOUT_MS = 15 * 1000;
 
+function permissionError(root, cause) {
+  const err = new Error('数据目录不可写，无法创建写锁：' + root + '（' + (cause && cause.code || 'EACCES') + '）');
+  err.code = 'LOCK_PERMISSION';
+  err.cause = cause;
+  err.hint = '检查目录权限或运行沙箱；这是权限错误，不是锁竞争，不要按 LOCK_TIMEOUT 重试。';
+  return err;
+}
+function isPermissionCode(code) {
+  return code === 'EACCES' || code === 'EPERM';
+}
+
 function sleepSync(ms) {
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -57,7 +68,12 @@ function withWriteLock(root, fn, opt = {}) {
   const timeoutMs = Number(opt.timeoutMs || DEFAULT_TIMEOUT_MS);
   const staleMs = Number(opt.staleMs || STALE_MS);
   const dir = root;
-  fs.mkdirSync(dir, { recursive: true });
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (e) {
+    if (isPermissionCode(e && e.code)) throw permissionError(dir, e);
+    throw e;
+  }
   const file = path.join(dir, opt.name || LOCK_NAME);
   const started = Date.now();
 
@@ -72,18 +88,22 @@ function withWriteLock(root, fn, opt = {}) {
       }
       break;
     } catch (e) {
-      // Windows 上另一个进程持有锁文件时，openSync('wx') 可能报 EPERM 而不是 EEXIST；
-      // 统一按“锁被占用”处理，继续走陈旧检查/等待。
+      // Windows 上另一个进程持有锁文件时，openSync('wx') 可能报 EPERM 而不是 EEXIST。
+      // 但如果连锁文件都读不到，EPERM/EACCES 更可能是目录无写权限，不能当成锁竞争等 15 秒。
+      const info = readLock(file);
+      if (!info && isPermissionCode(e && e.code)) throw permissionError(dir, e);
       const contended = e && (e.code === 'EEXIST' || e.code === 'EPERM' || e.code === 'EACCES');
       if (!contended) throw e;
 
-      const info = readLock(file);
       const age = info && info.at ? Date.now() - Date.parse(info.at) : Infinity;
       const dead = !info || !pidAlive(info.pid);
       const stale = dead || (Number.isFinite(age) && age > staleMs && !pidAlive(info.pid));
 
       if (stale) {
-        try { fs.unlinkSync(file); } catch (e2) { /* 别人已经清掉 */ }
+        try { fs.unlinkSync(file); } catch (e2) {
+          if (isPermissionCode(e2 && e2.code)) throw permissionError(dir, e2);
+          /* 别人已经清掉 */
+        }
         continue;
       }
       if (Date.now() - started > timeoutMs) {

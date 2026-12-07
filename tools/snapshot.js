@@ -46,7 +46,14 @@ function print(value) {
 }
 
 function fail(message, extra = {}) {
-  print({ ok: false, error: message, ...extra });
+  print({
+    ok: false,
+    error: {
+      code: extra.code || 'snapshot.error',
+      message: String(message),
+      ...(extra.detail ? { detail: String(extra.detail).slice(0, 300) } : {}),
+    },
+  });
   process.exit(1);
 }
 
@@ -129,5 +136,12 @@ try {
     fail('未知命令：' + cmd);
   }
 } catch (e) {
-  fail(e && e.message ? e.message : String(e));
+  const permission = e && (e.code === 'EACCES' || e.code === 'EPERM' || e.code === 'LOCK_PERMISSION');
+  fail(
+    permission ? '快照写入失败：数据目录不可写' : (e && e.message ? e.message : String(e)),
+    {
+      code: permission ? 'data_not_writable' : 'snapshot.error',
+      detail: e && (e.code || e.message) ? String(e.code || e.message) : '',
+    },
+  );
 }

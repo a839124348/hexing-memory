@@ -26,6 +26,34 @@ const { localMinute, localDay } = require('./time');
 const MAX_HEADER = 500;          // 头部硬上限（建议 ≤200；常识层索引只取头部）
 const MAX_NODES_PER_APPEND = 50; // 单次追加上限，防一次灌爆
 const MAX_REFS = 200;            // 单节点来源引用上限；104 条一轮段压缩要能完整放下
+const MAX_DAY_TEXT = 4000;       // 项目链单日节点硬上限；超过默认拒绝合并，需显式 allowOversize
+const MAX_DAILY_TEXT = 300;      // 日常链单日摘要硬上限；日常只放摘要，不拼流水
+
+function isDailyChain(name) {
+  const n = String(name || '');
+  return n === '日常' || n.startsWith('日常-');
+}
+
+function dayTextLimit(name, opt = {}) {
+  const n = Number(opt && opt.maxDayText);
+  if (Number.isFinite(n) && n >= 50) return Math.min(Math.floor(n), 20000);
+  return isDailyChain(name) ? MAX_DAILY_TEXT : MAX_DAY_TEXT;
+}
+
+/** 同一天节点合并后的文本：按首行去重，保留原文，用「；」连接。 */
+function mergedTextOf(nodes = []) {
+  const parts = [];
+  const seen = new Set();
+  for (const n of nodes) {
+    const text = String((n && n.text) || '').trim();
+    if (!text) continue;
+    const head = text.split('\n')[0];
+    if (seen.has(head)) continue;
+    seen.add(head);
+    parts.push(text);
+  }
+  return parts.join('；');
+}
 
 // 顶层根固定九条；工具/LLM 只能挂到这些根或已有链，不能自己造新根。
 const DEFAULT_ROOTS = new Set(['身份', '项目', '学习', '关系', '避坑', '存储', '想法', '日常', '约定链']);
@@ -67,16 +95,23 @@ function headerFlags(c) {
     total: nodeCount,
     needHeader: nodeCount >= 5 && !c.header,
     needRefresh: !!c.header && c.headerBy !== 'manual'
-      && (nodeCount - Number(c.headerNodeCount || 0)) >= 5,
+      && ((nodeCount - Number(c.headerNodeCount || 0)) >= 5 || c.headerDirty === true),
     headerNodeCount: Number(c.headerNodeCount || 0),
     headerBy: c.headerBy || '',
   };
 }
 
 class ChainStore {
-  constructor(dataDir) {
+  constructor(dataDir, opt = {}) {
     this.root = dataDir || path.join(__dirname, '..', 'data');
     this.dir = path.join(this.root, 'links');
+    this.readOnly = opt.readOnly === true;
+    if (this.readOnly) {
+      if (!fs.existsSync(this.dir)) {
+        throw Object.assign(new Error('链目录不存在：' + this.dir), { code: 'CHAIN_DIR_MISSING' });
+      }
+      return;
+    }
     fs.mkdirSync(this.dir, { recursive: true });
     withWriteLock(this.root, () => this._ensureRoot());
   }
@@ -98,6 +133,7 @@ class ChainStore {
   }
 
   _write(obj) {
+    if (this.readOnly) throw Object.assign(new Error('只读 ChainStore 不允许写链'), { code: 'CHAIN_READ_ONLY' });
     const f = this._file(obj.name);
     const tmp = f + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(obj, null, 1), 'utf8');
@@ -228,7 +264,7 @@ class ChainStore {
             headerAt: c.headerAt || '',
             headerBy: c.headerBy || '',
             needHeader: nodeCount >= 5 && !c.header,
-            needRefresh: !!c.header && c.headerBy !== 'manual' && (nodeCount - headerNodeCount) >= 5,
+            needRefresh: !!c.header && c.headerBy !== 'manual' && ((nodeCount - headerNodeCount) >= 5 || c.headerDirty === true),
             updatedAt: c.updatedAt,
           });
         }
@@ -247,6 +283,8 @@ class ChainStore {
       c.headerNodeCount = Number.isFinite(meta.nodeCount) ? Number(meta.nodeCount) : (c.nodes || []).length;
       c.headerAt = new Date().toISOString();
       c.headerBy = c.header ? (meta.by || 'manual') : '';
+      c.headerDirty = false;
+      c.headerDirtyAt = '';
       c.updatedAt = c.headerAt;
       this._write(c);
       return {
@@ -306,7 +344,9 @@ class ChainStore {
    * - refs 取 node.refs 或 node.rawIds，合并时取并集，保留原文来源。
    * @param {string} name 链名
    * @param {object} node { t, who, type, text, source, refs, rawIds }
-   * @param {{day?:string}} opt day 可显式指定 YYYY-MM-DD；默认取 node.t 的日期或今天
+   * @param {{day?:string, maxDayText?:number, allowOversize?:boolean}} opt
+   *   day 可显式指定 YYYY-MM-DD；默认取 node.t 的日期或今天。
+   *   单日默认 4000 字硬上限；超限返回 day_text_overflow，allowOversize=true 才放行并标 oversize。
    */
   upsertDay(name, node, opt = {}) {
     return withWriteLock(this.root, () => {
@@ -322,6 +362,7 @@ class ChainStore {
         return { ok: false, error: 'day 必须是 YYYY-MM-DD：' + day };
       }
 
+      const limit = dayTextLimit(name, opt);
       const nodes = Array.isArray(c.nodes) ? c.nodes : (c.nodes = []);
       const index = (() => {
         for (let i = nodes.length - 1; i >= 0; i--) {
@@ -332,10 +373,22 @@ class ChainStore {
       })();
 
       if (index < 0) {
+        if (item.text.length > limit && opt.allowOversize !== true) {
+          return {
+            ok: false, code: 'day_text_overflow', name, day,
+            currentChars: 0, incomingChars: item.text.length, projectedChars: item.text.length,
+            maxDayText: limit,
+            hint: '单节点已超过上限；先摘要/拆分，或确认保留全文后传 allowOversize=true',
+          };
+        }
+        if (item.text.length > limit) {
+          item.oversize = true;
+          item.oversizeChars = item.text.length;
+        }
         nodes.push(item);
         c.updatedAt = new Date().toISOString();
         this._write(c);
-        return { ok: true, name, merged: false, added: 1, ...headerFlags(c) };
+        return { ok: true, name, merged: false, added: 1, oversize: !!item.oversize, maxDayText: limit, ...headerFlags(c) };
       }
 
       const target = nodes[index];
@@ -353,15 +406,35 @@ class ChainStore {
         return {
           ok: true, name, merged: true, skipped: true, added: 0, refsChanged: false,
           nodeIndex: index, mergeCount: Number(target.mergeCount) || 1,
+          oversize: !!target.oversize, maxDayText: limit,
           ...headerFlags(c),
+        };
+      }
+
+      const nextText = duplicate ? String(target.text || '') : String(target.text || '').trim() + '；' + item.text;
+      if (!duplicate && nextText.length > limit && opt.allowOversize !== true) {
+        return {
+          ok: false, code: 'day_text_overflow', name, day,
+          currentChars: String(target.text || '').length,
+          incomingChars: item.text.length,
+          projectedChars: nextText.length,
+          maxDayText: limit,
+          hint: '当天节点会超过上限；先摘要/拆分，或确认保留全文后传 allowOversize=true',
         };
       }
 
       const backup = this._backup(name);
       if (!duplicate) {
-        target.text = String(target.text || '').trim() + '；' + item.text;
+        target.text = nextText;
         target.mergeCount = (Number(target.mergeCount) || 1) + 1;
         target.mergedAt = new Date().toISOString();
+        if (nextText.length > limit) {
+          target.oversize = true;
+          target.oversizeChars = nextText.length;
+        } else {
+          delete target.oversize;
+          delete target.oversizeChars;
+        }
       }
       if (nextRefs.length) target.refs = nextRefs;
       if (item.projectDir && !target.projectDir) target.projectDir = item.projectDir;
@@ -377,7 +450,173 @@ class ChainStore {
       return {
         ok: true, name, merged: true, skipped: duplicate, added: 0, refsChanged,
         nodeIndex: index, mergeCount: Number(target.mergeCount) || 1,
+        oversize: !!target.oversize, maxDayText: limit,
         backup, ...headerFlags(c),
+      };
+    });
+  }
+
+  /**
+   * 把某一天的节点替换成一段人工/LLM 摘要。
+   * 用于日常流水压缩：只改节点正文，保留时间/refs/projectDir/mergeCount；写前备份。
+   * 日常链默认 300 字硬上限；项目链默认 4000 字。
+   * 当天多条时，保留最后一条写摘要，其余标 superseded（不删除），refs 取并集。
+   * 如果当天没有节点，会新建一条 00:00 的摘要节点。
+   * @param {string} name 链名
+   * @param {string} day YYYY-MM-DD
+   * @param {string} text 摘要正文
+   * @param {{who?:string,type?:string,source?:string,refs?:string[],maxDayText?:number,allowOversize?:boolean}} opt
+   */
+  setDaySummary(name, day, text, opt = {}) {
+    return withWriteLock(this.root, () => {
+      const chainName = String(name || '').trim();
+      if (!chainName) return { ok: false, error: 'setDaySummary 需要链名' };
+      const c = this._read(chainName);
+      if (!c) return { ok: false, error: '链不存在：' + chainName };
+      const date = String(day || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, error: 'day 必须是 YYYY-MM-DD：' + date };
+      const body = String(text || '').trim();
+      if (!body) return { ok: false, error: '摘要 text 不能为空' };
+      const limit = dayTextLimit(chainName, opt);
+      if (body.length > limit && opt.allowOversize !== true) {
+        return {
+          ok: false, code: 'day_text_overflow', name: chainName, day: date,
+          afterChars: body.length, maxDayText: limit,
+          hint: '摘要超过上限；先压缩，或确认保留全文后传 allowOversize=true',
+        };
+      }
+
+      const nodes = Array.isArray(c.nodes) ? c.nodes : (c.nodes = []);
+      const indices = [];
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (!n || n.superseded) continue;
+        if (String(n.t || '').slice(0, 10) === date) indices.push(i);
+      }
+
+      const beforeChars = indices.reduce((n, i) => n + String(nodes[i].text || '').length, 0);
+      if (indices.length === 1 && String(nodes[indices[0]].text || '') === body) {
+        return { ok: true, name: chainName, day: date, changed: false, beforeChars, afterChars: body.length, maxDayText: limit, ...headerFlags(c) };
+      }
+
+      const backup = this._backup(chainName);
+      if (!backup) return { ok: false, error: '备份失败，未改链' };
+
+      // 摘要会覆盖当天所有未作废节点；refs 取并集，其它节点标记 superseded，不删除。
+      const refs = [];
+      const seenRefs = new Set();
+      for (const i of indices) {
+        const list = Array.isArray(nodes[i].refs) ? nodes[i].refs : (Array.isArray(nodes[i].rawIds) ? nodes[i].rawIds : []);
+        for (const r of list) {
+          const key = String(r || '').trim();
+          if (!key || seenRefs.has(key)) continue;
+          seenRefs.add(key);
+          refs.push(key);
+        }
+      }
+
+      let target;
+      const superseded = [];
+      if (indices.length) {
+        const keepIndex = indices[indices.length - 1];
+        target = nodes[keepIndex];
+        for (const i of indices) {
+          if (i === keepIndex) continue;
+          nodes[i].superseded = true;
+          nodes[i].supersededAt = new Date().toISOString();
+          nodes[i].supersededBy = 'summary';
+          superseded.push(i);
+        }
+      } else {
+        target = makeNode({
+          t: date + ' 00:00',
+          who: opt.who || '',
+          type: opt.type || 'event',
+          text: body,
+          source: opt.source || 'summary',
+          refs: opt.refs || refs,
+        });
+        if (!target) return { ok: false, error: '摘要节点无效' };
+        nodes.push(target);
+      }
+
+      if (refs.length) {
+        target.refs = refs.slice(0, MAX_REFS);
+        if (refs.length > MAX_REFS) {
+          target.refsTotal = refs.length;
+          target.refsTruncated = true;
+        } else {
+          delete target.refsTotal;
+          delete target.refsTruncated;
+        }
+      }
+
+      target.text = body;
+      target.summary = true;
+      target.summarizedAt = new Date().toISOString();
+      if (body.length > limit) {
+        target.oversize = true;
+        target.oversizeChars = body.length;
+      } else {
+        delete target.oversize;
+        delete target.oversizeChars;
+      }
+      c.updatedAt = new Date().toISOString();
+      this._write(c);
+      return {
+        ok: true, name: chainName, day: date, changed: true,
+        beforeChars, afterChars: body.length, maxDayText: limit, backup,
+        superseded: superseded.length,
+        ...headerFlags(c),
+      };
+    });
+  }
+
+  /**
+   * 只改节点类型（state/event），不改正文、时间、who、refs。
+   * 用于修复关系链混入 state 之类的 schema 问题；写前备份，必须由调用方确认。
+   * @param {string} name 链名
+   * @param {number[]|number} indices 节点下标
+   * @param {'state'|'event'} type 目标类型
+   */
+  setNodeType(name, indices, type) {
+    return withWriteLock(this.root, () => {
+      const chainName = String(name || '').trim();
+      if (!chainName) return { ok: false, error: 'setNodeType 需要链名' };
+      const nextType = String(type || '').trim();
+      if (nextType !== 'state' && nextType !== 'event') {
+        return { ok: false, error: 'type 只能是 state / event' };
+      }
+      const c = this._read(chainName);
+      if (!c) return { ok: false, error: '链不存在：' + chainName };
+      const nodes = Array.isArray(c.nodes) ? c.nodes : [];
+      const raw = Array.isArray(indices) ? indices : [indices];
+      const picked = [...new Set(raw.map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < nodes.length))];
+      if (!picked.length) return { ok: false, error: 'indices 没有有效节点下标' };
+      if (picked.length > 50) return { ok: false, error: '一次最多改 50 个节点类型' };
+
+      const skipped = [];
+      const changed = [];
+      for (const i of picked) {
+        const n = nodes[i];
+        if (!n || n.superseded) { skipped.push(i); continue; }
+        if (n.type === nextType) continue;
+        changed.push(i);
+      }
+      if (!changed.length) {
+        return { ok: true, name: chainName, type: nextType, changed: 0, skipped, ...headerFlags(c) };
+      }
+
+      const backup = this._backup(chainName);
+      if (!backup) return { ok: false, error: '备份失败，未改链' };
+      for (const i of changed) nodes[i].type = nextType;
+      c.headerDirty = true;
+      c.headerDirtyAt = c.headerDirtyAt || new Date().toISOString();
+      c.updatedAt = new Date().toISOString();
+      this._write(c);
+      return {
+        ok: true, name: chainName, type: nextType, changed: changed.length,
+        indices: changed, skipped, backup, ...headerFlags(c),
       };
     });
   }
@@ -388,9 +627,10 @@ class ChainStore {
    *
    * - 默认 dryRun=true，只返回计划，不改文件；
    * - dryRun=false 时先备份整条链，再合并文本/refs/projectDir/mergeCount；
-   * - 只合并未 superseded 节点，已作废历史原样保留。
+   * - 只合并未 superseded 节点，已作废历史原样保留；
+   * - dry-run 返回 maxTextLen / overLimitDays；单日超过 4000 字默认拒绝，allowOversize=true 才放行。
    * @param {string} name 链名
-   * @param {{dryRun?:boolean}} opt
+   * @param {{dryRun?:boolean, maxDayText?:number, allowOversize?:boolean}} opt
    */
   mergeDays(name, opt = {}) {
     return withWriteLock(this.root, () => {
@@ -399,6 +639,7 @@ class ChainStore {
       const c = this._read(chainName);
       if (!c) return { ok: false, error: '链不存在：' + chainName };
       const nodes = Array.isArray(c.nodes) ? c.nodes : [];
+      const limit = dayTextLimit(chainName, opt);
 
       const groups = new Map();
       for (let i = 0; i < nodes.length; i++) {
@@ -412,16 +653,31 @@ class ChainStore {
 
       const plans = [];
       for (const [day, indices] of groups) {
-        if (indices.length > 1) plans.push({ day, before: indices.length, indices });
+        if (indices.length > 1) {
+          const chars = mergedTextOf(indices.map((i) => nodes[i])).length;
+          plans.push({ day, before: indices.length, indices, chars });
+        }
       }
       const before = nodes.length;
       const after = before - plans.reduce((n, p) => n + (p.before - 1), 0);
-      const summary = plans.map((p) => ({ day: p.day, before: p.before, after: 1 }));
+      const maxTextLen = plans.reduce((n, p) => Math.max(n, p.chars), 0);
+      const overLimitDays = plans.filter((p) => p.chars > limit).length;
+      const summary = plans.map((p) => ({ day: p.day, before: p.before, after: 1, chars: p.chars }));
       if (!plans.length) {
-        return { ok: true, name: chainName, changed: false, before, after, days: 0, plans: [] };
+        return { ok: true, name: chainName, changed: false, before, after, days: 0, plans: [], maxTextLen: 0, overLimitDays: 0, maxDayText: limit };
       }
       if (opt.dryRun !== false) {
-        return { ok: true, name: chainName, changed: false, dryRun: true, before, after, days: plans.length, plans: summary };
+        return {
+          ok: true, name: chainName, changed: false, dryRun: true, before, after, days: plans.length,
+          plans: summary, maxTextLen, overLimitDays, maxDayText: limit,
+        };
+      }
+      if (maxTextLen > limit && opt.allowOversize !== true) {
+        return {
+          ok: false, code: 'day_text_overflow', name: chainName,
+          maxTextLen, overLimitDays, plans: summary, maxDayText: limit,
+          hint: '合并后超过单日上限；先摘要/拆分，或确认保留全文后传 allowOversize=true',
+        };
       }
 
       const backup = this._backup(chainName);
@@ -433,19 +689,9 @@ class ChainStore {
         const group = p.indices.map((i) => nodes[i]);
         const refs = [];
         const seenRefs = new Set();
-        const parts = [];
-        const seenText = new Set();
         let refsTotal = 0;
         let projectDir = '';
         for (const n of group) {
-          const text = String(n.text || '').trim();
-          if (text) {
-            const head = text.split('\n')[0];
-            if (!seenText.has(head)) {
-              seenText.add(head);
-              parts.push(text);
-            }
-          }
           const list = Array.isArray(n.refs) ? n.refs : (Array.isArray(n.rawIds) ? n.rawIds : []);
           refsTotal = Math.max(refsTotal, Number(n.refsTotal) || list.length);
           for (const r of list) {
@@ -456,13 +702,21 @@ class ChainStore {
           }
           if (!projectDir && n.projectDir) projectDir = String(n.projectDir);
         }
+        const text = mergedTextOf(group);
         const base = {
           ...nodes[p.indices[0]],
           type: group.every((n) => n.type === 'state') ? 'state' : 'event',
-          text: parts.join('；'),
+          text,
           mergeCount: group.reduce((n, x) => n + (Number(x.mergeCount) || 1), 0),
           mergedAt: new Date().toISOString(),
         };
+        if (text.length > limit) {
+          base.oversize = true;
+          base.oversizeChars = text.length;
+        } else {
+          delete base.oversize;
+          delete base.oversizeChars;
+        }
         if (refs.length) base.refs = refs.slice(0, MAX_REFS);
         else delete base.refs;
         if (refsTotal > Math.min(refs.length, MAX_REFS)) {
@@ -487,7 +741,9 @@ class ChainStore {
       this._write(c);
       return {
         ok: true, name: chainName, changed: true, before, after: next.length,
-        days: plans.length, backup, plans: summary, ...headerFlags(c),
+        days: plans.length, backup, plans: summary,
+        maxTextLen, overLimitDays, maxDayText: limit,
+        ...headerFlags(c),
       };
     });
   }

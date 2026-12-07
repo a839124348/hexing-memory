@@ -261,7 +261,11 @@ export function apply(ctx, rawConfig = {}) {
 
   // 只写“有没有配置/连没连上”，不写 token、secret、owner。
   function writeTransportStatus(patch = {}) {
+    const file = path.join(cfg.qqRoot, 'transport-status.json');
+    let prev = {};
+    try { prev = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (e) { /* 首次 */ }
     const status = {
+      ...prev,
       selected: cfg.transport,
       onebotConfigured: Boolean(cfg.onebot && cfg.onebot.url),
       officialConfigured: Boolean(cfg.official && cfg.official.appId && cfg.official.clientSecret),
@@ -271,7 +275,6 @@ export function apply(ctx, rawConfig = {}) {
     };
     try {
       fs.mkdirSync(cfg.qqRoot, { recursive: true });
-      const file = path.join(cfg.qqRoot, 'transport-status.json');
       const tmp = file + '.tmp';
       fs.writeFileSync(tmp, JSON.stringify(status, null, 2), 'utf8');
       fs.renameSync(tmp, file);
@@ -279,7 +282,14 @@ export function apply(ctx, rawConfig = {}) {
       log.warn(`transport 状态写入失败：${e.message}`);
     }
   }
-  writeTransportStatus();
+  writeTransportStatus({
+    startedAt: new Date().toISOString(),
+    lastMessageAt: null,
+    lastReplyAt: null,
+    lastReplyKind: null,
+    lastRoute: null,
+    lastKind: null,
+  });
 
   function rememberGroupName(gid, name) {
     const g = String(gid || '').trim();
@@ -588,6 +598,7 @@ export function apply(ctx, rawConfig = {}) {
     send: async (chat, text) => {
       if (chat.kind === 'private') {
         await transport.reply(chat, text, { mentionSender: false });
+        writeTransportStatus({ lastReplyAt: new Date().toISOString(), lastReplyKind: 'private' });
         return;
       }
 
@@ -595,6 +606,7 @@ export function apply(ctx, rawConfig = {}) {
       const remaining = stripLeadingMentions(text, [chat.senderName, ownerGroupName]);
 
       await transport.reply(chat, remaining, { mentionSender: true });
+      writeTransportStatus({ lastReplyAt: new Date().toISOString(), lastReplyKind: 'group' });
       board.append({
         gid: chat.groupId,
         uid: chat.userId,
@@ -645,6 +657,12 @@ export function apply(ctx, rawConfig = {}) {
       selfId,
       nickname: String((info && info.nickname) || ''),
       lastError: null,
+      startedAt: new Date().toISOString(),
+      lastMessageAt: null,
+      lastReplyAt: null,
+      lastReplyKind: null,
+      lastRoute: null,
+      lastKind: null,
     });
   });
 
@@ -652,6 +670,11 @@ export function apply(ctx, rawConfig = {}) {
     if (!msg) return;
 
     const { route, reason } = classify(msg, { ownerId: cfg.ownerId, selfId });
+    writeTransportStatus({
+      lastMessageAt: new Date().toISOString(),
+      lastRoute: route,
+      lastKind: msg.kind,
+    });
 
     if (!shouldHandle(route)) {
       if (route !== ROUTES.IGNORE_GROUP_NO_MENTION) {

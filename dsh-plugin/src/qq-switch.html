@@ -106,6 +106,12 @@
   .dot.bad{background:var(--red);box-shadow:0 0 0 3px rgba(255,141,157,.12)}
   .rail-v{font-size:13.5px;font-weight:500;letter-spacing:.02em;color:var(--text)}
   .rail-v.ok{color:var(--green)} .rail-v.bad{color:var(--red)}
+  .binding-warn{display:none;margin-top:14px;padding:12px 15px;border-radius:12px;border:1px solid var(--line);
+    font-size:12.5px;line-height:1.65;background:rgba(16,22,40,.55);color:var(--text)}
+  .binding-warn.show{display:block;white-space:pre-line}
+  .binding-warn.ok{border-color:rgba(127,224,168,.28);background:rgba(127,224,168,.07);color:#b7f0ce}
+  .binding-warn.info{border-color:rgba(150,175,255,.25);background:rgba(150,175,255,.06);color:#c8d6ff}
+  .binding-warn.bad{border-color:rgba(255,141,157,.35);background:rgba(255,141,157,.08);color:#ffc3cb}
 
   /* ── 区块标题 ── */
   .sect{margin-top:38px}
@@ -358,7 +364,12 @@
       <span class="rail-k"><i class="dot" id="dotOwner"></i>owner openid</span>
       <span class="rail-v" id="ownerCfg">—</span>
     </div>
+    <div class="rail-item">
+      <span class="rail-k"><i class="dot" id="dotBinding"></i>私聊绑定</span>
+      <span class="rail-v" id="binding">—</span>
+    </div>
   </section>
+  <div class="binding-warn" id="bindingWarn"></div>
 
   <section class="sect">
     <div class="sect-head">
@@ -578,6 +589,37 @@ function render() {
   $('ownerCfg').className = 'rail-v ' + (ownerOk ? 'ok' : 'bad');
   dot('dotOwner', ownerOk ? 'ok' : 'bad');
 
+  const b = (state && state.binding) || {};
+  const bound = Boolean(b.configured);
+  const bindingOk = bound && Boolean(b.exists);
+  const fmtTime = (iso) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  };
+  const lastMsg = fmtTime(status && status.lastMessageAt);
+  const lastReply = fmtTime(status && status.lastReplyAt);
+  const traffic = lastMsg
+    ? '最近收到 QQ 消息：' + lastMsg + (status && status.lastRoute ? '（' + status.lastRoute + '）' : '') + (lastReply ? '；最近回复：' + lastReply : '；还没有回复')
+    : '本次启动后还没有收到 QQ 消息';
+  const bindingLabel = !bound
+    ? '未绑定 · qq:owner'
+    : (bindingOk ? (b.live ? '已绑定 · 当前打开' : '已绑定 · 未打开') : '绑定会话丢失');
+  $('binding').textContent = bindingLabel;
+  $('binding').className = 'rail-v ' + (!bound ? 'bad' : (bindingOk ? 'ok' : 'bad'));
+  dot('dotBinding', !bound ? 'bad' : (bindingOk ? 'ok' : 'bad'));
+  const warn = $('bindingWarn');
+  if (!bound) {
+    warn.className = 'binding-warn show info';
+    warn.textContent = '当前未绑定私聊会话：QQ 私聊走专用 qq:owner，不会出现在主会话。要绑定，让模型调用 qq_bind_session。\n' + traffic;
+  } else if (!bindingOk) {
+    warn.className = 'binding-warn show bad';
+    warn.textContent = '绑定会话不存在：' + (b.title || b.ownerSessionId || '未知') + '。私聊会回退 qq:owner；请重新绑定或解绑。\n' + traffic;
+  } else {
+    warn.className = 'binding-warn show ok';
+    warn.textContent = '已绑定：' + (b.title || b.ownerSessionId) + (b.live ? '（当前打开）' : '（未打开，可恢复）') + '。QQ 私聊只进这个会话。\n' + traffic;
+  }
+
   $('cardOnebot').classList.toggle('active', pick === 'onebot');
   $('cardOfficial').classList.toggle('active', pick === 'official');
   $('cardOfficial').classList.toggle('disabled', !officialOk);
@@ -676,6 +718,7 @@ async function load() {
   }
 }
 load();
+setInterval(() => { if (!document.hidden) load(); }, 15000);
 </script>
 </body>
 </html>

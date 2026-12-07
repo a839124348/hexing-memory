@@ -348,6 +348,21 @@
   .health-card h2 { margin-bottom: 10px; }
   .health-meta { color: var(--muted); font-size: 12px; line-height: 1.7; margin-bottom: 18px; }
   .health-meta b { color: #dfe8ff; font-weight: 600; }
+  .health-report {
+    display: none; align-items: center; gap: 10px; flex-wrap: wrap;
+    border: 1px solid var(--line); background: rgba(20, 31, 62, .55);
+    border-radius: 10px; padding: 10px 12px; margin-bottom: 16px;
+    color: #c8d4f0; font-size: 12px;
+  }
+  .health-report.show { display: flex; }
+  .health-report .health-report-label { color: var(--muted); flex: none; }
+  .health-report a {
+    flex: 1 1 320px; min-width: 0; color: #9fb4ff; text-decoration: none;
+    border: 0; padding: 0; margin: 0; display: inline; font-size: 12px;
+    word-break: break-all;
+  }
+  .health-report a:hover { text-decoration: underline; }
+  .health-report .btn { padding: 7px 12px; font-size: 12px; }
   .health-summary {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
     gap: 10px; margin-bottom: 18px;
@@ -1180,6 +1195,11 @@
     <div class="note-eyebrow">LOCAL HEALTH CHECK</div>
     <h2 id="healthTitle">本地体检</h2>
     <div class="health-meta" id="healthMeta">只读检查，不改记忆。点“保存报告”才会写入 common/health.json。</div>
+    <div class="health-report" id="healthReport">
+      <span class="health-report-label">报告地址</span>
+      <a id="healthReportLink" href="/api/health/report" target="_blank" rel="noopener">common/health.json</a>
+      <button class="btn" id="healthCopy" type="button">复制地址</button>
+    </div>
     <div class="health-summary" id="healthSummary"></div>
     <div class="health-plan" id="healthPlan"></div>
     <div class="health-actions">
@@ -1394,6 +1414,9 @@ setInterval(load, 10000);
   const compareBtn = $('healthCompare');
   const snapKind = $('healthSnapKind');
   const diffEl = $('healthDiff');
+  const reportEl = $('healthReport');
+  const reportLink = $('healthReportLink');
+  const copyBtn = $('healthCopy');
   let busy = false;
   let snapBusy = false;
 
@@ -1459,11 +1482,31 @@ setInterval(load, 10000);
       planEl.append(box);
     });
   }
+  function setReport(r) {
+    if (!reportEl) return;
+    if (!r || !r.saved) {
+      reportEl.classList.remove('show');
+      if (copyBtn) copyBtn.dataset.path = '';
+      return;
+    }
+    const file = String(r.file || r.rel || 'common/health.json');
+    reportEl.classList.add('show');
+    if (reportLink) {
+      reportLink.textContent = file;
+      reportLink.href = r.url || '/api/health/report';
+    }
+    if (copyBtn) {
+      copyBtn.dataset.path = file;
+      copyBtn.textContent = '复制地址';
+    }
+  }
+
   function render(r) {
     summary.innerHTML = '';
     planEl.innerHTML = '';
     diffEl.innerHTML = '';
     issues.innerHTML = '';
+    setReport(r);
     if (!r || r.missing) {
       meta.textContent = (r && r.error) || '体检脚本不可用。';
       const box = document.createElement('div');
@@ -1474,7 +1517,7 @@ setInterval(load, 10000);
     }
     const s = r.summary || {};
     const st = r.stats || {};
-    meta.textContent = (r.saved ? '报告已保存到 common/health.json · ' : '只读检查，不改记忆 · ')
+    meta.textContent = (r.saved ? '报告已保存到 ' + (r.rel || 'common/health.json') + ' · ' : '只读检查，不改记忆 · ')
       + (r.ok ? (Number(s.warnings) ? '无错误，有警告 · ' : '体检通过 · ') : '体检发现问题 · ')
       + '检查时间 ' + (r.checkedAt ? new Date(r.checkedAt).toLocaleString('zh-CN') : '—')
       + ' · 耗时 ' + (r.durationMs ?? '—') + 'ms';
@@ -1701,6 +1744,26 @@ setInterval(load, 10000);
   $('healthBackdrop').addEventListener('click', close);
   again.addEventListener('click', () => run(false));
   save.addEventListener('click', () => run(true));
+  if (copyBtn) copyBtn.addEventListener('click', async () => {
+    const value = copyBtn.dataset.path || 'common/health.json';
+    const done = () => {
+      copyBtn.textContent = '已复制';
+      setTimeout(() => { copyBtn.textContent = '复制地址'; }, 1500);
+    };
+    try {
+      await navigator.clipboard.writeText(value);
+      done();
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); done(); } catch {}
+      ta.remove();
+    }
+  });
   snapBtn.addEventListener('click', takeSnapshot);
   compareBtn.addEventListener('click', compareSnapshot);
   document.addEventListener('keydown', (e) => {

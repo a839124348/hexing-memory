@@ -70,6 +70,7 @@ const VOICE_TOOL_INSTRUCTION = VOICE_TOOL_MARK + `
 本会话开启了语音工具模式。需要让角色真正出声时，调用 voice_speak 工具：
 text 只放台词；instructions 用正文同语言写一段导演式表演指令：先定整体状态（处境、意图、情绪强度），再拆呼吸、字句间的短促发声、声线、语速/断续、音调起伏、结尾落点。保持“请以……的状态演绎提供的文本。配音要求：呼吸……；字句间……；声线……；语速……；音调……；结尾……。”的句式。不要只写“温柔/害羞”这种标签。同一场景只替换关键词和程度词，保留句式、顺序和连接词；不要整段重写。
 旁白、动作、场景、括号说明不要传给 text。
+默认用 preset 传编号（1–16），后台自动换成完整表演指令，正文里不用写任何语气描述；只有预设都不贴合时，才额外用 instructions 补一句，不要整段重写。编号表：1 日常平稳 / 2 开心轻快 / 3 撒娇黏软 / 4 刚睡醒 / 5 害羞小声 / 6 交融中 / 7 快到顶点 / 8 刚结束余韵 / 9 难过哽咽 / 10 压着生气 / 11 嗔怪 / 12 委屈 / 13 傲娇 / 14 挑逗 / 15 心疼 / 16 慌。
 不需要出声时不要调用；语音不会自动朗读没有经过 voice_speak 的内容。`
 
 // 群聊策略（2026-11-24 定）：
@@ -277,8 +278,13 @@ function runHealthCheck(write: boolean): Promise<any> {
         const out = String(stdout || '').trim()
         if (write) {
           try {
-            const saved = JSON.parse(fs.readFileSync(path.join(DATA_ROOT, 'common', 'health.json'), 'utf8'))
-            resolve({ ...saved, saved: true, exitCode: err?.code ?? 0 })
+            const file = path.join(DATA_ROOT, 'common', 'health.json')
+            const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
+            resolve({
+              ...saved, saved: true,
+              file, rel: 'common/health.json', url: '/api/health/report',
+              exitCode: err?.code ?? 0,
+            })
             return
           } catch { /* 写入失败时退回 stdout/错误 */ }
         }
@@ -757,6 +763,20 @@ function startViewer(ctx: any, app: MemoryApp, embedService?: any, backfill?: an
         res.end(JSON.stringify(stats))
         return
       }
+      // ── 体检报告原文：保存后可直接打开/复制地址 ──
+      if (url.pathname === '/api/health/report') {
+        const file = path.join(DATA_ROOT, 'common', 'health.json')
+        if (!fs.existsSync(file)) {
+          res.statusCode = 404
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.end(JSON.stringify({ ok: false, error: '还没有保存过体检报告' }))
+          return
+        }
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        res.setHeader('Cache-Control', 'no-store')
+        res.end(fs.readFileSync(file))
+        return
+      }
       // ── 手动体检：只读；POST {write:true} 才保存 common/health.json ──
       if (url.pathname === '/api/health') {
         res.setHeader('Content-Type', 'application/json; charset=utf-8')
@@ -1057,11 +1077,41 @@ function startViewer(ctx: any, app: MemoryApp, embedService?: any, backfill?: an
           try { return JSON.parse(fs.readFileSync(path.join(qqRoot, name), 'utf8')) } catch (e) { return null }
         }
         if (req.method === 'GET') {
+          const rawBinding = readQqJson('binding.json') || {}
+          const boundId = String(rawBinding.ownerSessionId || '').trim()
+          let binding: any = { configured: false, exists: false, mode: 'dedicated' }
+          if (boundId && !boundId.startsWith('qq:group:')) {
+            let live = false
+            let exists = false
+            let title = String(rawBinding.title || '').trim()
+            try {
+              const session = ctx.sessions?.get?.(boundId)
+              live = Boolean(session)
+              exists = live
+              if (session && (session as any).title) title = String((session as any).title)
+            } catch (e) { /* ignore */ }
+            if (!exists) {
+              try {
+                const persistence = typeof ctx.get === 'function' ? ctx.get('sessionPersistence') : null
+                const snap = await persistence?.stat?.(boundId)
+                exists = Boolean(snap)
+              } catch (e) { /* ignore */ }
+            }
+            binding = {
+              configured: true,
+              exists,
+              live,
+              ownerSessionId: boundId,
+              title,
+              boundAt: Number(rawBinding.boundAt) || 0,
+            }
+          }
           res.setHeader('Content-Type', 'application/json; charset=utf-8')
           res.end(JSON.stringify({
             ok: true,
             override: readQqJson('transport.json'),
             status: readQqJson('transport-status.json'),
+            binding,
           }))
           return
         }
@@ -1967,12 +2017,46 @@ export function apply(ctx: Context) {
     })
   }
 
+  // 预设编号 → 完整表演指令；自定义 instructions 只作补充，不整段重写
+  // 量一下生成出来的音频有多长：同样字数，读得快、气口被吞，时长就短
+  function audioDurationSec(buf: any, mime: any): number {
+    try {
+      if (!buf || buf.length < 44) return 0
+      if (!String(mime || '').includes('wav')) return 0
+      if (buf.toString('ascii', 0, 4) !== 'RIFF') return 0
+      const sr = buf.readUInt32LE(24)
+      const ch = buf.readUInt16LE(22)
+      const bits = buf.readUInt16LE(34)
+      if (!sr || !ch || !bits) return 0
+      return (buf.length - 44) / (sr * ch * (bits / 8))
+    } catch (e) {
+      return 0
+    }
+  }
+
+  function toolVoiceInstruction(args: any): { instruction: string; guidance?: number } {
+    const custom = String((args && args.instructions) || '').trim()
+    const raw = args && args.preset
+    const hasPreset = raw !== undefined && raw !== null && String(raw).trim() !== ''
+    if (!hasPreset) return { instruction: custom.slice(0, 1000) }
+    const presets = require(path.join(__dirname, '..', '..', 'src', 'voice-presets.js'))
+    const preset = presets.find(raw)
+    if (!preset) throw new Error('没有 ' + raw + ' 号语音预设，可用：' + presets.numbers())
+    const merged = custom ? preset.instruction + '另外，' + custom : preset.instruction
+    const wanted = Number(args && args.intensity)
+    const guidance = Number.isFinite(wanted) && wanted > 0
+      ? Math.min(10, Math.max(1, wanted))
+      : preset.guidance
+    return { instruction: merged.slice(0, 1000), guidance }
+  }
   // ── 语音工具模式：模型明确调用才合成，不再自动朗读每一句 ──
   ctx.tools.register(defineTool({
     name: 'voice_speak',
-    description: '语音朗读：只把角色真正说出口的台词交给 TTS。需要出声时才调用；text 只放台词，不要放旁白、动作、场景或括号说明；instructions 写导演式表演指令：先定整体状态，再写呼吸、字句发声、声线、语速断续、音调起伏和结尾语气；同一场景只换关键词，保持句式稳定。不需要出声时不要调用。',
+    description: '语音朗读：只把角色真正说出口的台词交给 TTS。需要出声时才调用；优先传 preset 编号（1–16），后台自动展开成完整表演指令；text 只放台词，不要放旁白、动作、场景或括号说明；instructions 写导演式表演指令：先定整体状态，再写呼吸、字句发声、声线、语速断续、音调起伏和结尾语气；同一场景只换关键词，保持句式稳定。不需要出声时不要调用。',
     parameters: {
       text: { type: 'string', required: true, description: '只含角色说出口的台词，不要带旁白/动作/场景' },
+      preset: { type: 'number', description: '可选（推荐）：表演预设编号 1–16。1 日常平稳 2 开心轻快 3 撒娇黏软 4 刚睡醒 5 害羞小声 6 交融中 7 快到顶点 8 刚结束余韵 9 难过哽咽 10 压着生气 11 嗔怪 12 委屈 13 傲娇 14 挑逗 15 心疼 16 慌' },
+      intensity: { type: 'number', description: '可选：强度 1–10，覆盖预设自带强度。日常用 2，情绪场景 3–5。' },
       instructions: { type: 'string', description: '可选：导演式表演指令。先定整体状态，再写呼吸、字句发声、声线、语速断续、音调起伏和结尾落点。例如“请以刚睡醒、还带着困意又想强撑清醒的状态演绎提供的文本。配音要求：呼吸轻而慢；声线有点沙哑；语速偏慢；音调低而平，结尾轻轻放软。”' },
     },
     output: {
@@ -1988,9 +2072,15 @@ export function apply(ctx: Context) {
       const voice = require(path.join(__dirname, 'voice_api.cjs'))
       const st = voice._test.readState(DATA_ROOT)
       if (!st.enabled) throw new Error('语音合成总开关未开启')
+      const cue = toolVoiceInstruction(args)
+      // 只生成一次。按时长自动挑已被证伪：它挑中的未必是听感最好的那条。
+      // 不好听就由模型再调一次，让用户自己判断。
       const out = await voice._test.ttsAudio(text, st, DATA_ROOT, {
-        instructions: String((args && args.instructions) || ''),
+        instructions: cue.instruction,
+        ...(cue.guidance ? { guidance_scale: cue.guidance } : {}),
       })
+      const bestSec = audioDurationSec(out.buf, out.mime)
+      const takes = 1
       const id = 'tool-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
       const meta = voice._test.writeVoiceOut(DATA_ROOT, sid, id, out.buf, out.mime, text, out.provider, {
         fallback: !!out.fallback,
@@ -2003,6 +2093,8 @@ export function apply(ctx: Context) {
         note: out.note || '',
         file: meta.file,
         chars: text.length,
+        seconds: Math.round(bestSec * 10) / 10,
+        takes,
       }
     },
   }), {
@@ -2677,13 +2769,14 @@ export function apply(ctx: Context) {
   // 链负责"直接给出答案"，不让人每次都去翻原文。
   registerTool(defineTool({
     name: 'memory_chain',
-    description: '访问链网（以「核星」为中心的树）。用户问"我喜欢什么/我们经历过什么/这个项目怎么样"之类，先看链——链里常常直接有答案。action：spec（读提炼规范，发现分类/节点不对时先读它）／tree（看全貌）／get（读一条链；大链默认前3后3+中间抽样，可用 offset/limit/full）／append（往链里加节点；链不存在时建链，父链只能是核星、九个默认根或已有链，最多 4 层）／header（写链头概览，建议 ≤200 字，硬上限 500）／audit（体检：孤儿链、空链、重复节点、待补链头、链概览、测试或演示链、学习链疑似教学过程）／group（把同一项目的兄弟学习链收进一个父链：先 dryRun=true 看计划，确认后 dryRun=false + confirm=true；节点不动，只改 parent，写前备份）／move（纠错：把某条链里的指定节点移到日常等目标链；先 audit，用户明确确认后带 confirm=true）／repair（批量修复旧链条：去重 + 把所有学习链疑似教学过程移到日常；先 audit，用户确认后带 confirm=true）／merge_days（把项目链或日常链里同一天的多条节点合并成一条；先 dryRun=true 看计划，确认后 dryRun=false + confirm=true 执行，写前自动备份）／drop（只删已经空掉的测试/错链；先清空、再确认）。用户说「旧链修复/把链网过一遍」时走 spec→audit→逐链 get→计划→确认后 group/repair/move/merge_days/drop。**get 返回 needHeader=true 时，读完顺手用 header 写一段 ≤200 字概览。**',
+    description: '访问链网（以「核星」为中心的树）。用户问"我喜欢什么/我们经历过什么/这个项目怎么样"之类，先看链——链里常常直接有答案。action：spec（读提炼规范，发现分类/节点不对时先读它）／tree（看全貌）／get（读一条链；大链默认前3后3+中间抽样，可用 offset/limit/full）／append（往链里加节点；链不存在时建链，父链只能是核星、九个默认根或已有链，最多 4 层）／header（写链头概览，建议 ≤200 字，硬上限 500）／audit（体检：孤儿链、空链、重复节点、待补链头、链概览、测试或演示链、学习链疑似教学过程）／group（把同一项目的兄弟学习链收进一个父链：先 dryRun=true 看计划，确认后 dryRun=false + confirm=true；节点不动，只改 parent，写前备份）／move（纠错：把某条链里的指定节点移到日常等目标链；先 audit，用户明确确认后带 confirm=true）／repair（批量修复旧链条：去重 + 把所有学习链疑似教学过程移到日常；先 audit，用户确认后带 confirm=true）／merge_days（把项目链或日常链里同一天的多条节点合并成一条；先 dryRun=true 看计划，确认后 dryRun=false + confirm=true 执行，写前自动备份）／set_day_summary（把某天节点替换成 ≤300 字日常摘要或 ≤4000 字项目摘要；需 confirm=true）／set_node_type（只改节点 state/event 类型，不改正文；需 confirm=true）／drop（只删已经空掉的测试/错链；先清空、再确认）。用户说「旧链修复/把链网过一遍」时走 spec→audit→逐链 get→计划→确认后 group/repair/move/merge_days/drop。**get 返回 needHeader=true 时，读完顺手用 header 写一段 ≤200 字概览。**',
     parameters: {
-      action: { type: 'string', required: true, description: 'spec / tree / get / append / header / audit / group / move / repair / merge_days / drop' },
+      action: { type: 'string', required: true, description: 'spec / tree / get / append / header / audit / group / move / repair / merge_days / set_day_summary / set_node_type / drop' },
       name: { type: 'string', description: '链名，如「身份链」「项目链-xxx」；group 时是新建/复用的父链名，如「学习链-鲸蓝星」' },
-      text: { type: 'string', description: 'append：节点正文；header/group：新的头部概览（建议 ≤200 字，硬上限 500）' },
+      date: { type: 'string', description: 'set_day_summary：要替换的日期 YYYY-MM-DD' },
+      text: { type: 'string', description: 'append：节点正文；header/group：新的头部概览（建议 ≤200 字，硬上限 500）；set_day_summary：摘要正文' },
       who: { type: 'string', description: 'append：这条属于谁——我 / 你 / 我们' },
-      type: { type: 'string', description: 'append：event（事件，永不推翻）或 state（状态，可被推翻）' },
+      type: { type: 'string', description: 'append：event（事件，永不推翻）或 state（状态，可被推翻）；set_node_type：目标类型' },
       supersedes: { type: 'string', description: 'append 状态节点时：被推翻的旧状态关键词（如"西瓜"）' },
       parent: { type: 'string', description: 'append/group：父节点；append 默认「身份」，group 默认「学习」' },
       prefix: { type: 'string', description: 'group：要收进来的兄弟链名前缀，默认等于 name（如「学习链-鲸蓝星」）' },
@@ -2695,6 +2788,7 @@ export function apply(ctx: Context) {
       reason: { type: 'string', description: 'move：移动原因，如「教学过程，不是学习结论」' },
       confirm: { type: 'boolean', description: 'move/group/repair/merge_days/drop：必须 true。先让用户确认要移动/分组/修复/合并/删除什么，再执行' },
       dryRun: { type: 'boolean', description: 'group/merge_days：默认 true，只返回计划；确认后传 false + confirm=true 才写链' },
+      allowOversize: { type: 'boolean', description: 'merge_days：确认保留全文并接受单日 >4000 字时才传 true；默认超限拒绝，不自动截断' },
       mode: { type: 'string', description: 'repair：all（默认，去重 + 学习链教学过程）/ learning（只移学习链）/ duplicates（只去重）' },
       dropEmptyTest: { type: 'boolean', description: 'repair：清空后顺手删掉 0 节点的测试/演示链（删前备份）' },
     } as any,
@@ -2792,6 +2886,34 @@ export function apply(ctx: Context) {
         }
       }
 
+      if (action === 'set_day_summary') {
+        const g = manualGate()
+        if (!g.ok) return g
+        const chainName = String(args.name || '').trim()
+        const date = String(args.date || '').trim()
+        const body = String(args.text || '').trim()
+        if (!chainName || !date || !body) {
+          return { ok: false, error: 'set_day_summary 需要 name / date / text' }
+        }
+        if (args.confirm !== true) {
+          return { ok: false, error: 'set_day_summary 写链需要 confirm=true；先读当天节点并让用户确认摘要' }
+        }
+        try {
+          const r = app.chain.setDaySummary(chainName, date, body, {
+            who: args.who,
+            type: args.type,
+            source: 'manual-summary',
+            allowOversize: args.allowOversize === true,
+          })
+          if (r.ok && r.changed) {
+            try { await app.chainSearch.buildIndex() } catch (e) { /* 索引不可用不影响链文件 */ }
+          }
+          return cleanJson(r)
+        } catch (e: any) {
+          return { ok: false, error: 'set_day_summary 失败：' + (e && e.message ? e.message : e) }
+        }
+      }
+
       if (action === 'merge_days') {
         const g = manualGate()
         if (!g.ok) return g
@@ -2806,7 +2928,7 @@ export function apply(ctx: Context) {
           return { ok: false, error: 'merge_days 写链需要 dryRun=false + confirm=true；先 dryRun 看计划' }
         }
         try {
-          const r = app.chain.mergeDays(chainName, { dryRun })
+          const r = app.chain.mergeDays(chainName, { dryRun, allowOversize: args.allowOversize === true })
           if (r.ok && r.changed) {
             try { await app.chainSearch.buildIndex() } catch (e) { /* 索引不可用不影响链文件 */ }
           }
@@ -2871,6 +2993,31 @@ export function apply(ctx: Context) {
           type: args.type,
           supersedes: args.supersedes,
         }))
+      }
+
+      if (action === 'set_node_type') {
+        const g = manualGate()
+        if (!g.ok) return g
+        if (args.confirm !== true) {
+          return { ok: false, error: 'set_node_type 需要 confirm=true：先让用户确认要改哪些节点、改成什么类型' }
+        }
+        const chainName = String(args.name || '').trim()
+        const nextType = String(args.type || '').trim()
+        const raw = Array.isArray(args.indices)
+          ? args.indices
+          : (args.indices !== undefined ? [args.indices] : (args.index !== undefined ? [args.index] : []))
+        if (!chainName) return { ok: false, error: 'set_node_type 需要 name' }
+        if (!raw.length) return { ok: false, error: 'set_node_type 需要 indices' }
+        if (!['state', 'event'].includes(nextType)) return { ok: false, error: 'set_node_type 的 type 只能是 state / event' }
+        try {
+          const r = app.chain.setNodeType(chainName, raw, nextType)
+          if (r.ok && r.changed > 0) {
+            try { await app.chainSearch.buildIndex() } catch (e) { /* 索引不可用不影响链文件 */ }
+          }
+          return cleanJson(r)
+        } catch (e: any) {
+          return { ok: false, error: 'set_node_type 失败：' + (e && e.message ? e.message : e) }
+        }
       }
 
       if (action === 'move') {

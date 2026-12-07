@@ -50,7 +50,7 @@ for (const f of ['dsh-plugin/src/task-mode.js', 'tools/make-task-preset.js']) {
 
 console.log('');
 console.log('【3】单元测试');
-const tests = ['unit-validate.js', 'unit-store.js', 'unit-refine-dedup.js', 'unit-llm-refine.js', 'unit-refine-llm.js', 'unit-identity-rules.js', 'unit-stripnoise.js', 'unit-chain.js', 'unit-health-check.js', 'unit-snapshot.js', 'unit-project-ledger.js', 'unit-task-core.js', 'unit-manual.js', 'unit-import.js', 'unit-onboarding.js', 'unit-adapter-pure.js', 'unit-recall.js', 'unit-search-prune.js', 'unit-voice-api.js', 'unit-voice-speech.js', 'unit-context-report.js', 'unit-heart.js', 'unit-wake.js', 'unit-wake-profile.js', 'unit-wake-care.js', 'unit-wake-scheduler.js', 'unit-wake-tools.js'];
+const tests = ['unit-validate.js', 'unit-store.js', 'unit-refine-dedup.js', 'unit-llm-refine.js', 'unit-refine-llm.js', 'unit-identity-rules.js', 'unit-stripnoise.js', 'unit-chain.js', 'unit-health-check.js', 'unit-snapshot.js', 'unit-project-ledger.js', 'unit-task-core.js', 'unit-manual.js', 'unit-import.js', 'unit-onboarding.js', 'unit-adapter-pure.js', 'unit-recall.js', 'unit-search-prune.js', 'unit-voice-api.js', 'unit-voice-speech.js', 'unit-voice-presets.js', 'unit-context-report.js', 'unit-heart.js', 'unit-wake.js', 'unit-wake-profile.js', 'unit-wake-care.js', 'unit-wake-scheduler.js', 'unit-wake-tools.js'];
 for (const t of tests) {
   try {
     const out = execSync(`node "${path.join(__dirname, t)}"`, { encoding: 'utf8', stdio: 'pipe' });

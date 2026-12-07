@@ -5,6 +5,22 @@
 
 > 用户向的星核卖点见 [docs/星核卖点.md](docs/星核卖点.md)；本文件保留技术明细。
 
+## [Unreleased]
+
+### Fixed
+
+- 提炼写入 `日常` / `日常-*` / `项目链-*` 时接入 `ChainStore.upsertDay`：同一天只保留一条，不再因多轮提炼追加碎节点；项目链明确为一天一节点。
+- 提炼提示词统一节点粒度：身份/关系/学习/约定等按事实/结论，项目链/日常链按天聚合；补充“游戏内事件不进项目链”的正反例。
+- 增加提炼写入路径的同日 upsert 回归测试（直接覆盖 `applyChainUpdates`，不只测 `ChainStore.upsertDay`）。
+- `upsertDay` / `mergeDays` 增加单日硬上限：项目链 4,000 字、日常链 300 字；超限默认返回 `day_text_overflow` 并拒绝写入，不自动截断；确认保留全文才传 `allowOversize=true`。`mergeDays` dry-run 返回 `maxTextLen` / `overLimitDays`。
+- 新增 `memory_chain action=set_day_summary`：把某天节点替换成 ≤300 字日常摘要（项目链 ≤4,000 字）；同日多条时保留一条、其余标 `superseded`，refs 取并集，写前备份。
+- `health-check` 增加 `daily_node_oversized`（日常 >300 字）和 `chain_node_oversized`（其它链 >2,000 字），聚合 count/maxChars/链名/日期。
+- `ChainStore` 增加 `readOnly` 模式：只读体检/快照不再创建 `.write.lock`；`health-check.js`、`snapshot-lib.js` 使用只读链存储。
+- 写锁错误区分权限与竞争：`EACCES`/无锁文件的 `EPERM` 返回 `LOCK_PERMISSION`，不再误报 `LOCK_TIMEOUT`。
+- `snapshot.js` 错误输出统一为 `{ok:false,error:{code,message,detail}}`；权限错误映射为 `data_not_writable`。
+- `health-check` 增加 `relationship_state`：关系链出现 `state` 报 warn，提示逐条判断，不批量 repair。
+- `memory_chain` 增加 `set_node_type`：只改节点 `state/event` 类型，保留正文/时间/refs，写前备份，需 confirm。
+
 ## [0.7.8] - 2026-12-01
 
 ### Added

@@ -36,7 +36,7 @@ const ROOT_SCOPES = [
   '身份链：名字、称呼、关系、相处方式、稳定偏好、边界；不写项目进度和当天流水。',
   '关系链：感情故事、重要互动、纪念日、冲突与修复；不写名字/称呼这类身份字段。',
   '约定链：用户与 AI 明确说定的约定、承诺、称呼、期限、奖励；不写期待、玩笑、试探。',
-  '项目：项目进展、决策、里程碑、技术方案；一个项目一条项目链-X。',
+  '项目：项目进展、决策、里程碑、技术方案；一个项目一条项目链-X；一天一节点，游戏内事件/收益流水不写项目链。',
   '学习：已经形成的结论、可复用方法、技能、工具使用规范；不写教学过程、卡点、问答、临时尝试、项目进度。',
   '避坑：踩坑、事故、教训、修复；不写普通偏好。',
   '存储：账号、密钥、存储位置、设备信息；取用要确认，不写完整密码。',
@@ -96,7 +96,7 @@ const SYSTEM_PROMPT = [
   '只输出一个 JSON 对象，不要 markdown 代码块，不要解释。',
   '任务：从对话里抽取值得长期记住的事实，归入链网。',
   '规则：',
-  '- 一条 = 一次发言；节点 text 用原话或极短摘要，不改写原意，≤500 字。',
+  '- 节点粒度按链决定：身份/关系/学习/约定/避坑/存储/想法 = 一个事实/结论/方法；项目链/日常链 = 一天一条概括（日常 ≤300 字）。节点 text 用原话或极短摘要，不改写原意，≤500 字。',
   '- state = 可被推翻的偏好/状态/关系；event = 发生过的事，永存。',
   '- **按整段对话判断，但按来源决定能写什么**：用户本人的事实、偏好、身份、个人经历，只从用户自己的发言里抽，或用户明确确认；AI 的回复可以作上下文，也可以作为「AI 侧/共同经历」节点，但不得用 AI 的话反推用户。',
   '- **共同形成的内容可以记**：项目决策、技术方案、学习结论、约定、共同经历，如果是双方共同确立（AI 提出、用户确认/采用，或用户提出、AI 确认），可以写，`who` 用「我们」；AI 单方面提出、用户没确认的，不算决定/约定/结论，不建节点。',
@@ -104,7 +104,7 @@ const SYSTEM_PROMPT = [
   '- **关心对话概要**：如果一段记录里有 origin="wake" 且随后有用户回复，可以在「日常」链建一个 event 节点，用 1–2 句概括这次关心（例如“午饭关心：用户吃了麻辣烫，说好吃；最近在控制饮食”）。概要只作索引，不要把关心拆成用户偏好事实，也不要建话题；用户没回复时，只记“AI 在 X 时间主动关心，未回应”，不推断原因。',
   '- **测试串、寒暄、工具调用过程、重复确认（如“回一个字”）不建节点**，它们不是长期记忆。',
   '- **梗、表情用法、口头禅、一次性玩笑默认不建节点**：只有用户明确说“记住这个/以后都用/写进链/这个梗记一下”才建；建的时候归入约定链（明确用法）、身份链（固定相处方式）或关系链（共同经历），并更新链头；否则留在 raw，不要自动提炼成节点。',
-  '- 项目链只记项目进展、决策、里程碑；不记日常闲聊和测试。',
+  '- 项目链只记项目进展、决策、里程碑；不记日常闲聊和测试。**项目链一天一节点**：同一天的进展/决策/里程碑合并成一条；鲸币、体力、钓鱼、农场、任务过程这类游戏内事件进日常，不写项目链。**日常链一天一条摘要，≤300 字，不罗列流水。**',
   '- 只在有明确证据时建节点；不确定就不建。',
   '- 同主题并入已有链，不重复建；parent 只能是已有链、核星，或固定默认根（身份/项目/学习/关系/避坑/存储/想法/日常/约定链）。',
   '- **不要把 parent 写成一个还不存在的顶层根**；父节点不存在时，把 parent 改成对应默认根，或跳过这条链。',
@@ -255,9 +255,16 @@ function depthOf(chainStore, name) {
   return d;
 }
 
+// 日常/项目链按天归档：同一天只保留一条，避免提炼多轮后写碎。
+function usesDailyUpsert(name) {
+  const n = String(name || '');
+  return n === '日常' || n.startsWith('日常-') || n.startsWith('项目链-');
+}
+
 function applyChainUpdates(chainStore, parsed, defaults = {}) {
   let chainCount = 0;
   let nodeCount = 0;
+  let overflowCount = 0;
 
   for (const u of (parsed && parsed.chains) || []) {
     if (!u || !u.name || u.name === '核星') continue;
@@ -291,12 +298,35 @@ function applyChainUpdates(chainStore, parsed, defaults = {}) {
       fresh.push({ ...n, source: defaults.source || n.source || '' });
     }
     if (fresh.length) {
-      const r = chainStore.append(u.name, fresh);
-      if (r && r.ok) nodeCount += r.added;
+      if (usesDailyUpsert(u.name)) {
+        for (const n of fresh) {
+          // state 的 supersedes 语义仍交给 append；日常/项目链绝大多数是 event。
+          if (n.type === 'state' && n.supersedes) {
+            const r = chainStore.append(u.name, n);
+            if (r && r.ok) nodeCount += r.added || 0;
+            continue;
+          }
+          const day = String(n.t || '').slice(0, 10);
+          const r = chainStore.upsertDay(u.name, n, { day });
+          if (r && r.ok) {
+            nodeCount += r.merged ? 0 : (r.added || 0);
+          } else if (r && r.code === 'day_text_overflow') {
+            // 超过单日上限：不回退 append，否则又会写回同日碎节点；内容仍保留在 raw/草稿。
+            overflowCount += 1;
+          } else {
+            // day 不合法等极端情况：退回 append，至少不丢这条提炼结果。
+            const a = chainStore.append(u.name, n);
+            if (a && a.ok) nodeCount += a.added || 0;
+          }
+        }
+      } else {
+        const r = chainStore.append(u.name, fresh);
+        if (r && r.ok) nodeCount += r.added;
+      }
     }
   }
 
-  return { chains: chainCount, nodes: nodeCount };
+  return { chains: chainCount, nodes: nodeCount, overflow: overflowCount };
 }
 
 /**
@@ -335,7 +365,7 @@ async function refineOne({ records, chainStore, topicStore, call, fallbackT, dry
     throw new LlmError('CALL', e && e.message ? e.message : String(e));
   }
   const parsed = parseRefineResponse(text, { fallbackT });
-  const applied = dryRun ? { chains: 0, nodes: 0 } : applyChainUpdates(chainStore, parsed, nodeDefaults);
+  const applied = dryRun ? { chains: 0, nodes: 0, overflow: 0 } : applyChainUpdates(chainStore, parsed, nodeDefaults);
   let topicApplied = { added: 0, promoted: [] };
   if (!dryRun && topicStore && parsed.topics.length) {
     topicApplied = topicStore.applyTopics(parsed.topics, chainStore);
@@ -359,7 +389,7 @@ async function refineWithLLM(params) {
   if (records.length <= MAX_PROMPT_RECORDS) {
     return refineOne({ ...params, records });
   }
-  const agg = { chains: 0, nodes: 0, topics: [], topicItems: 0, chunks: 0 };
+  const agg = { chains: 0, nodes: 0, overflow: 0, topics: [], topicItems: 0, chunks: 0 };
   const parsed = { chains: [], topics: [] };
   for (let i = 0; i < records.length; i += MAX_PROMPT_RECORDS) {
     const r = await refineOne({
@@ -369,6 +399,7 @@ async function refineWithLLM(params) {
     agg.chunks++;
     agg.chains += r.chains || 0;
     agg.nodes += r.nodes || 0;
+    agg.overflow += r.overflow || 0;
     agg.topics.push(...(r.topics || []));
     agg.topicItems += r.topicItems || 0;
     if (r.parsed) {

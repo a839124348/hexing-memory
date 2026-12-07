@@ -18,6 +18,8 @@ const { ChainStore } = require('../src/chain');
 const { readResidentSpecFrom } = require('../src/adapter_pure');
 
 const SELF_VERSION = '0.1.0';
+const MAX_NODE_TEXT_WARN = 2000;
+const MAX_DAILY_TEXT_WARN = 300;
 
 const ROOTS = new Set(['身份', '项目', '学习', '关系', '避坑', '存储', '想法', '日常', '约定链']);
 
@@ -34,11 +36,14 @@ const REPAIR = {
   raw_invalid_json: { manual: '维护手册 §三.2', suggestion: '先备份 raw；坏行按手册修，不要整份重写。', requiresConfirm: true },
   chain_orphan: { manual: '维护手册 §三.2', suggestion: '先 get 看节点；用 move 把节点移到已有链，再处理孤儿链。不要直接把 parent 改成不存在的链。', requiresConfirm: true },
   chain_duplicate: { manual: '维护手册 §三.2', suggestion: '先 audit；确认后 memory_chain action=repair mode=duplicates confirm=true。', requiresConfirm: true },
+  chain_node_oversized: { manual: '维护手册 §三.1 / §三.4', suggestion: '先看节点长度和 mergeCount；优先摘要/拆分/迁移；merge_days 先看 maxTextLen，不要默认截断。', requiresConfirm: true },
+  relationship_state: { manual: '维护手册 §三.2 / 关系链规范', suggestion: '关系链只放 event；state 逐条判断：稳定身份/约定 → move 到身份链/约定链；具体经历 → 改为 event 或留在关系链；不要批量 repair。', requiresConfirm: true },
+  daily_node_oversized: { manual: '维护手册 §三.4', suggestion: '先读当天节点，生成 ≤300 字摘要，再用 memory_chain action=set_day_summary 写回；不要 merge 原始流水。', requiresConfirm: true },
   chain_empty: { manual: '维护手册 §三.2', suggestion: '只对 0 节点、0 子链的测试/演示链 drop；有内容或子链的不要删。', requiresConfirm: true },
   chain_header_stale: { manual: '维护手册 §三.2', suggestion: 'memory_chain action=get 读到 needHeader/needRefresh 后，再写 ≤200 字 header；不要为了补头单独跑一次 LLM。' },
   headers_pending_refine: { manual: '维护手册 §三.2.5', auto: true, suggestion: '链头整理是提炼 LLM 的任务：等下次提炼自动补/刷新。若 lastLlmAt 超过 24 小时或 lastLlmError 非空，再看 §三.6。' },
   project_chain_same_day: { manual: '维护手册 §三.1', suggestion: '先 memory_chain action=merge_days name=<项目链> 看 dry-run；确认后 dryRun=false + confirm=true。', requiresConfirm: true },
-  daily_chain_multi: { manual: '维护手册 §三.4', suggestion: '先 memory_chain action=merge_days name=日常 看 dry-run；确认后 dryRun=false + confirm=true。rebuild-daily 只做年/月结构，不合并同日节点。', requiresConfirm: true },
+  daily_chain_multi: { manual: '维护手册 §三.4', suggestion: '先 get 读当天节点，生成 ≤300 字摘要，再用 memory_chain action=set_day_summary 写回；不要 merge 原始流水。', requiresConfirm: true },
   learning_chain_fragmented: { manual: '维护手册 §三.1.5', suggestion: '先 memory_chain action=group name=学习链-<项目> parent=学习 dryRun=true 看计划；确认后 dryRun=false + confirm=true。', requiresConfirm: true },
   chain_group_header_missing: { manual: '维护手册 §三.1.5', suggestion: '父链只有子链时，给它写一段项目学习索引 header；不要重复子链正文。' },
   index_missing: { manual: '维护手册 §三.5', suggestion: '等后台重建索引，或重启 DSH 触发；不要删 raw 来“修”索引。' },
@@ -162,13 +167,16 @@ function checkChains() {
     add('data_missing', 'error', 'storage', '缺少 links/ 目录，链网不可读');
     return { chains: 0, nodes: 0 };
   }
-  const store = new ChainStore(DATA_ROOT);
+  const store = new ChainStore(DATA_ROOT, { readOnly: true });
   const rows = store.list();
   const names = new Set(rows.map((r) => String(r.name)));
   let nodes = 0;
   const sameDay = [];
   const dailyBad = [];
   const headerPending = [];
+  const oversized = [];
+  const dailyOversized = [];
+  const relationshipStates = [];
   for (const row of rows) {
     const chain = store.get(row.name);
     const list = Array.isArray(chain?.nodes) ? chain.nodes : [];
@@ -199,6 +207,17 @@ function checkChains() {
     let dup = 0;
     for (const n of list) {
       if (!n || n.superseded) continue;
+      const chars = String(n.text || '').length;
+      const isDaily = row.name === '日常' || /^日常[-_]/.test(String(row.name));
+      const isRelationship = row.name === '关系链' || /^关系链[-_]/.test(String(row.name));
+      if (isDaily && chars > MAX_DAILY_TEXT_WARN) {
+        dailyOversized.push({ chain: row.name, t: n.t, chars, mergeCount: Number(n.mergeCount) || 1 });
+      } else if (chars > MAX_NODE_TEXT_WARN) {
+        oversized.push({ chain: row.name, t: n.t, chars, mergeCount: Number(n.mergeCount) || 1 });
+      }
+      if (isRelationship && n.type === 'state') {
+        relationshipStates.push({ chain: row.name, t: n.t, who: n.who || '', chars });
+      }
       const key = [n.t, n.text].join('\u0000');
       if (seen.has(key)) dup += 1;
       else seen.add(key);
@@ -245,6 +264,39 @@ function checkChains() {
       }
     }
   }
+  if (dailyOversized.length) {
+    dailyOversized.sort((a, b) => b.chars - a.chars);
+    add('daily_node_oversized', 'warn', 'chain',
+      '日常节点过长：' + dailyOversized.length + ' 个 > ' + MAX_DAILY_TEXT_WARN + ' 字，最大 ' + dailyOversized[0].chars + ' 字', {
+        count: dailyOversized.length,
+        maxChars: dailyOversized[0].chars,
+        chains: [...new Set(dailyOversized.map((x) => x.chain))].slice(0, 20),
+        details: dailyOversized.slice(0, 10),
+        action: '先读维护手册 §三.4；用 memory_chain action=set_day_summary 写 ≤300 字摘要，不要 merge 原始流水',
+      });
+  }
+  if (oversized.length) {
+    oversized.sort((a, b) => b.chars - a.chars);
+    add('chain_node_oversized', 'warn', 'chain',
+      '节点文本过长：' + oversized.length + ' 个 > ' + MAX_NODE_TEXT_WARN + ' 字，最大 ' + oversized[0].chars + ' 字', {
+        count: oversized.length,
+        maxChars: oversized[0].chars,
+        chains: [...new Set(oversized.map((x) => x.chain))].slice(0, 20),
+        details: oversized.slice(0, 10),
+        action: '先读维护手册 §三.1 / §三.4；优先摘要/拆分/迁移；merge_days 先看 maxTextLen，不要默认截断',
+      });
+  }
+  if (relationshipStates.length) {
+    relationshipStates.sort((a, b) => String(a.t).localeCompare(String(b.t)));
+    add('relationship_state', 'warn', 'chain',
+      '关系链含 state 节点：' + relationshipStates.length + ' 条（关系链应全是 event）', {
+        count: relationshipStates.length,
+        chains: [...new Set(relationshipStates.map((x) => x.chain))].slice(0, 20),
+        dates: [...new Set(relationshipStates.map((x) => String(x.t || '').slice(0, 10)))].filter(Boolean).slice(0, 20),
+        details: relationshipStates.slice(0, 30),
+        action: 'memory_chain action=get name=关系链；逐条判断后 move/改写，不要批量 repair',
+      });
+  }
   // 同一项目的学习链不该在「学习」根下平铺成兄弟链；用项目链名做项目识别。
   const projects = rows
     .map((r) => String(r.name || ''))
@@ -284,10 +336,10 @@ function checkChains() {
       nodes: dailyBad.reduce((n, x) => n + x.nodes, 0),
       extra: dailyBad.reduce((n, x) => n + x.extra, 0),
       details: dailyBad.flatMap((x) => x.details).slice(0, 30),
-      action: 'memory_chain action=merge_days name=日常',
+      action: 'memory_chain action=get name=日常',
       actions: [
-        'memory_chain action=merge_days name=日常',
-        'memory_chain action=merge_days name=日常 dryRun=false confirm=true',
+        'memory_chain action=get name=日常',
+        'memory_chain action=set_day_summary name=日常 date=<YYYY-MM-DD> text=<≤300 字摘要> confirm=true',
       ],
     });
   }
@@ -482,18 +534,32 @@ function main() {
   const out = JSON.stringify(report, null, 2);
   if (WRITE) {
     const common = path.join(DATA_ROOT, 'common');
-    fs.mkdirSync(common, { recursive: true });
-    fs.writeFileSync(path.join(common, 'health.json'), out, 'utf8');
-    fs.appendFileSync(path.join(common, 'health-log.jsonl'), JSON.stringify({
-      checkedAt: report.checkedAt,
-      ok: report.ok,
-      self: report.self,
-      summary: report.summary,
-      codes: issues.map((x) => x.code),
-      repairCodes: repairPlan.map((x) => x.code),
-      code: code && code.summary ? code.summary : null,
-    }) + '\n', 'utf8');
-    console.log('已写入 ' + path.join(common, 'health.json'));
+    try {
+      fs.mkdirSync(common, { recursive: true });
+      fs.writeFileSync(path.join(common, 'health.json'), out, 'utf8');
+      fs.appendFileSync(path.join(common, 'health-log.jsonl'), JSON.stringify({
+        checkedAt: report.checkedAt,
+        ok: report.ok,
+        self: report.self,
+        summary: report.summary,
+        codes: issues.map((x) => x.code),
+        repairCodes: repairPlan.map((x) => x.code),
+        code: code && code.summary ? code.summary : null,
+      }) + '\n', 'utf8');
+      console.log('已写入 ' + path.join(common, 'health.json'));
+    } catch (e) {
+      const permission = e && (e.code === 'EACCES' || e.code === 'EPERM');
+      console.error(JSON.stringify({
+        ok: false,
+        error: {
+          code: permission ? 'data_not_writable' : 'health.write',
+          message: permission ? '数据目录不可写，体检报告未保存' : '体检报告写入失败',
+          detail: String((e && (e.code || e.message)) || e).slice(0, 200),
+        },
+      }, null, 2));
+      process.exitCode = 2;
+      return;
+    }
   } else {
     console.log(out);
   }

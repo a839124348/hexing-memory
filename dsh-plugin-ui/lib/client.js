@@ -305,15 +305,39 @@ window.__ModuleLoader__.load({
       const audioRef = React.useRef(null);
       const markerTimer = React.useRef(null);
 
-      const play = (url) => {
+      const voiceQueue = React.useRef([]);
+      const playingRef = React.useRef(false);
+      const pumpVoiceQueue = () => {
+        if (playingRef.current) return;
+        const next = voiceQueue.current.shift();
+        if (!next) return;
+        playingRef.current = true;
+        let audio;
         try {
-          if (audioRef.current) audioRef.current.pause();
-          const audio = new Audio(url);
-          audioRef.current = audio;
-          audio.play().then(() => setPendingAudio("")).catch(() => setPendingAudio(url));
+          audio = new Audio(next);
         } catch (_) {
-          setPendingAudio(url);
+          playingRef.current = false;
+          voiceQueue.current = [];
+          setPendingAudio(next);
+          return;
         }
+        audioRef.current = audio;
+        const finish = () => {
+          if (audioRef.current === audio) audioRef.current = null;
+          playingRef.current = false;
+          setTimeout(() => pumpVoiceQueue(), 150);
+        };
+        audio.onended = finish;
+        audio.onerror = finish;
+        audio.play().then(() => setPendingAudio("")).catch(() => {
+          playingRef.current = false;
+          voiceQueue.current = [];
+          setPendingAudio(next);
+        });
+      };
+      const play = (url) => {
+        voiceQueue.current.push(url);
+        pumpVoiceQueue();
       };
 
       React.useEffect(() => {
@@ -350,6 +374,8 @@ window.__ModuleLoader__.load({
         return () => {
           window.removeEventListener("message", onMessage);
           if (markerTimer.current) clearTimeout(markerTimer.current);
+          voiceQueue.current = [];
+          playingRef.current = false;
           if (audioRef.current) {
             try { audioRef.current.pause(); } catch (_) { /* ignore */ }
             audioRef.current = null;

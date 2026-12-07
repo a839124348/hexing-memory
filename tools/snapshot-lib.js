@@ -150,7 +150,7 @@ function chainMetrics(chain, row, rawIds, depth, names) {
 function buildSnapshot({ dataRoot, kind = 'manual', version = '' } = {}) {
   const root = path.resolve(String(dataRoot || process.env.MEMORY_ROOT || path.join(process.env.APPDATA || '', 'dsh-memory')));
   const { ChainStore } = require('../src/chain');
-  const store = new ChainStore(root);
+  const store = new ChainStore(root, { readOnly: true });
   const raw = readRaw(root);
   const rows = store.list();
   const names = new Set(rows.map((r) => r.name));

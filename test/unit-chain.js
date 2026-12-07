@@ -20,6 +20,16 @@ const check = (n, c, d) => {
 
 const cs = new ChainStore(TMP);
 
+// 0. 只读 ChainStore：能读、不建锁、不写
+{
+  const ro = new ChainStore(TMP, { readOnly: true });
+  check('readOnly 可读链列表', ro.list().length > 0);
+  check('readOnly 不创建写锁', !fs.existsSync(path.join(TMP, '.write.lock')));
+  let roErr = null;
+  try { ro.create('只读测试', '核星', ''); } catch (e) { roErr = e; }
+  check('readOnly 拒绝写链', !!roErr && roErr.code === 'CHAIN_READ_ONLY', String(roErr && roErr.code));
+}
+
 // 1. 核星自动创建
 {
   const root = cs.get('核星');
@@ -244,6 +254,71 @@ const cs = new ChainStore(TMP);
   check('空文本拒绝 upsertDay', cs.upsertDay('日常', { text: '  ' }).ok === false);
 }
 
+// 15b. 项目链单日文本上限：默认拒绝，显式 allowOversize 才放行
+{
+  cs.create('项目链-单日上限测试', '项目');
+  const first = cs.upsertDay('项目链-单日上限测试', {
+    t: '2026-12-01 09:00', type: 'event', text: '甲'.repeat(3900),
+  });
+  check('超长首条可写入', first.ok && first.oversize === false, JSON.stringify(first));
+
+  const second = cs.upsertDay('项目链-单日上限测试', {
+    t: '2026-12-01 10:00', type: 'event', text: '乙'.repeat(300),
+  });
+  check('超过单日上限拒绝拼接', second.ok === false && second.code === 'day_text_overflow' && second.projectedChars > 4000, JSON.stringify(second));
+  check('拒绝后节点文本不变', cs.get('项目链-单日上限测试').nodes.length === 1 && cs.get('项目链-单日上限测试').nodes[0].text.length === 3900);
+
+  const forced = cs.upsertDay('项目链-单日上限测试', {
+    t: '2026-12-01 11:00', type: 'event', text: '丙'.repeat(300),
+  }, { allowOversize: true });
+  const longNode = cs.get('项目链-单日上限测试').nodes[0];
+  check('显式放行后合并并标 oversize', forced.ok && longNode.oversize === true && longNode.oversizeChars === longNode.text.length, JSON.stringify(forced));
+}
+
+// 15c. 日常摘要硬上限 300 字：超限拒绝；setDaySummary 可替换正文
+{
+  cs.create('日常-摘要测试', '核星');
+  const first = cs.upsertDay('日常-摘要测试', {
+    t: '2026-12-02 09:00', type: 'event', text: '甲'.repeat(250),
+  });
+  check('日常 250 字可写入', first.ok && first.maxDayText === 300, JSON.stringify(first));
+
+  const second = cs.upsertDay('日常-摘要测试', {
+    t: '2026-12-02 10:00', type: 'event', text: '乙'.repeat(100),
+  });
+  check('日常超过 300 字拒绝拼接', second.ok === false && second.code === 'day_text_overflow' && second.maxDayText === 300, JSON.stringify(second));
+  cs.append('日常-摘要测试', { t: '2026-12-02 10:00', type: 'event', text: '乙'.repeat(100) });
+
+  const summary = '摘要'.repeat(60);
+  const replaced = cs.setDaySummary('日常-摘要测试', '2026-12-02', summary);
+  const all = cs.get('日常-摘要测试').nodes;
+  const active = all.filter((n) => !n.superseded);
+  const node = active[0];
+  check('setDaySummary 替换为摘要', replaced.ok && replaced.changed === true && node.text === summary && node.summary === true, JSON.stringify(replaced));
+  check('setDaySummary 多条时只留一条 active', active.length === 1 && all.length === 2 && replaced.superseded === 1, JSON.stringify(replaced));
+
+  const tooLong = cs.setDaySummary('日常-摘要测试', '2026-12-02', '长'.repeat(301));
+  check('摘要超过 300 字拒绝', tooLong.ok === false && tooLong.code === 'day_text_overflow', JSON.stringify(tooLong));
+}
+
+// 15d. setNodeType：只改 state/event，不改正文/时间
+{
+  cs.create('关系', '核星', '');
+  cs.create('关系链-类型测试', '关系', '');
+  cs.append('关系链-类型测试', { t: '2026-12-01 09:00', who: '你', type: 'state', text: '关系状态原文', refs: ['raw-a'] });
+  cs.append('关系链-类型测试', { t: '2026-12-01 10:00', who: '我们', type: 'event', text: '关系事件原文' });
+  cs.setHeader('关系链-类型测试', '关系链类型测试头部', { by: 'llm' });
+  const before = cs.get('关系链-类型测试').nodes[0];
+  const changed = cs.setNodeType('关系链-类型测试', [0], 'event');
+  const after = cs.get('关系链-类型测试').nodes[0];
+  check('setNodeType 改 state → event', changed.ok && changed.changed === 1 && after.type === 'event', JSON.stringify(changed));
+  check('setNodeType 不改正文/时间/who/refs', after.text === before.text && after.t === before.t && after.who === before.who && JSON.stringify(after.refs) === JSON.stringify(before.refs), JSON.stringify(after));
+  check('setNodeType 写前备份', !!changed.backup && fs.existsSync(changed.backup));
+  check('setNodeType 标链头待刷新', changed.headerDirty === true || changed.needRefresh === true, JSON.stringify(changed));
+  const badType = cs.setNodeType('关系链-类型测试', [1], 'unknown');
+  check('setNodeType 拒绝非法类型', badType.ok === false, JSON.stringify(badType));
+}
+
 // 16. mergeDays：修复已经写碎的项目链，同一天只留一条
 {
   cs.create('项目链-合并测试', '项目');
@@ -266,6 +341,25 @@ const cs = new ChainStore(TMP);
   check('projectDir 保留', nodes[0].projectDir === 'D:/项目/示例', String(nodes[0].projectDir));
   check('mergeCount 记录合并数量', nodes[0].mergeCount === 2, String(nodes[0].mergeCount));
   check('mergeDays 不存在链拒绝', cs.mergeDays('不存在的项目链').ok === false);
+}
+
+// 16b. mergeDays 单日文本上限：dry-run 报 maxTextLen，执行默认拒绝
+{
+  cs.create('项目链-长度测试', '项目');
+  cs.append('项目链-长度测试', { t: '2026-12-01 09:00', type: 'event', text: '甲'.repeat(2500) });
+  cs.append('项目链-长度测试', { t: '2026-12-01 10:00', type: 'event', text: '乙'.repeat(2500) });
+
+  const dry = cs.mergeDays('项目链-长度测试', { maxDayText: 4000 });
+  check('merge dry-run 报 maxTextLen', dry.ok && dry.dryRun === true && dry.maxTextLen > 4000, JSON.stringify(dry));
+  check('merge dry-run 报 overLimitDays', dry.overLimitDays === 1, JSON.stringify(dry));
+
+  const rejected = cs.mergeDays('项目链-长度测试', { dryRun: false, maxDayText: 4000 });
+  check('merge 执行超限拒绝', rejected.ok === false && rejected.code === 'day_text_overflow', JSON.stringify(rejected));
+  check('拒绝后不合并', cs.get('项目链-长度测试').nodes.length === 2);
+
+  const forced = cs.mergeDays('项目链-长度测试', { dryRun: false, maxDayText: 4000, allowOversize: true });
+  const node = cs.get('项目链-长度测试').nodes[0];
+  check('显式放行后合并并标 oversize', forced.ok && forced.changed === true && node.oversize === true && node.oversizeChars === node.text.length, JSON.stringify(forced));
 }
 
 // 17. groupChildren：同项目学习链收进一个父链（只改 parent，节点不动）
